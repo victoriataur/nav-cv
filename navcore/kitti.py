@@ -53,3 +53,42 @@ def ensure_calibration(data_root, date, verbose=True):
     archive.unlink()
 
     return date_dir
+
+
+def ensure_drive(data_root, date, drive, parts=DEFAULT_PARTS, keep_archive=False, verbose=True):
+    """скачивает и распаковывает заезд, и возвращает его папку"""
+    data_root = Path(data_root)
+    name = f"{date}_drive_{drive}_sync"
+    drive_dir = data_root / date / name
+    marker = drive_dir / ".complete"
+
+    ensure_calibration(data_root, date, verbose)
+
+    if marker.exists():
+        return drive_dir
+
+    archive = download_file(
+        f"{KITTI_RAW_URL}/{date}_drive_{drive}/{name}.zip",
+        data_root / f"{name}.zip",
+        verbose,
+    )
+
+    # из архива распаковываются только нужные папки
+    prefixes = tuple(f"{date}/{name}/{part}/" for part in parts)
+
+    with zipfile.ZipFile(archive) as zf:
+        members = [m for m in zf.namelist() if m.startswith(prefixes)]
+        if not members:
+            raise IOError(f"В архиве {archive} не найдены папки {parts}")
+        if verbose:
+            print(f"Распаковка: {len(members)} файлов")
+        zf.extractall(data_root, members)
+
+    # отметка, что заезд распакован полностью
+    marker.write_text("ok")
+
+    # архив больше не нужен
+    if not keep_archive:
+        archive.unlink()
+
+    return drive_dir
