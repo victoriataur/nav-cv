@@ -395,3 +395,81 @@ class KittiRawDrive:
             "focal_px": round(float(self.calib.K[0, 0]), 2),
             "baseline_m": round(self.calib.baseline, 4),
         }
+
+
+# файл датасета проекта: сборка одного архива и восстановление из него
+
+README_NAME = "DATASET_README.txt"
+
+README_TEMPLATE = """Датасет проекта: заезды {drives} из KITTI Raw Data ({date}), камера image_{camera:02d}, GPS/IMU, калибровка.
+Источник: KITTI Vision Benchmark Suite, https://www.cvlibs.net/datasets/kitti/raw_data.php
+Авторы: Geiger A., Lenz P., Stiller C., Urtasun R.
+Лицензия: CC BY-NC-SA 3.0 (только некоммерческое использование, с указанием авторов).
+Число кадров:
+{frame_counts}
+"""
+
+def build_dataset_archive(data_root, date, drives, camera, out_path):
+    """сбор архива датасета из уже скачанных заездов"""
+    data_root, out_path = Path(data_root), Path(out_path)
+    # папка даты съёмки и нужные части заезда
+    date_dir = data_root / date
+    parts = (f"image_{camera:02d}", "oxts")
+
+    # список файлов: сначала калибровка
+    files = [date_dir / name for name in CALIB_FILES]
+    frame_counts = {}
+    # кадры и GPS каждого заезда
+    for drive in drives:
+        drive_dir = date_dir / f"{date}_drive_{drive}_sync"
+        if not drive_dir.is_dir():
+            raise FileNotFoundError(f"Заезд {drive} не скачан: {drive_dir}")
+        for part in parts:
+            files.extend(sorted(p for p in (drive_dir / part).rglob("*") if p.is_file()))
+        frame_counts[drive] = len(list((drive_dir / parts[0] / "data").glob("*.png")))
+    # проверка, что все файлы на месте
+    missing = [str(f) for f in files if not f.exists()]
+    if missing:
+        raise FileNotFoundError(f"Не найдены файлы: {missing[:3]}")
+
+    # описание датасета: источник, авторы, лицензия, состав
+    readme = README_TEMPLATE.format(
+        date=date,
+        drives=", ".join(drives),
+        camera=camera,
+        frame_counts="\n".join(f"  {d}: {n}" for d, n in frame_counts.items()),
+    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    # архив сначала пишется во временный файл
+    temporary = out_path.with_name(out_path.name + ".part")
+    # PNG уже сжаты, поэтому файлы складываются без повторного сжатия
+    with zipfile.ZipFile(temporary, "w", zipfile.ZIP_STORED) as zf:
+        # описание и все файлы с путями относительно корня данных
+        zf.writestr(README_NAME, readme)
+        for file in files:
+            zf.write(file, file.relative_to(data_root).as_posix())
+    # архив готов, переименовываем
+    temporary.replace(out_path)
+    return {
+        "path": str(out_path),
+        "size_mb": round(out_path.stat().st_size / 1e6, 1),
+        "files": len(files) + 1,
+        "frames": frame_counts,
+    }
+
+
+def restore_dataset_archive(archive_path, data_root):
+    """распаковывает архив датасета в data_root и возвращает номера заездов"""
+    data_root = Path(data_root)
+    data_root.mkdir(parents=True, exist_ok=True)
+    # распаковка
+    with zipfile.ZipFile(archive_path) as zf:
+        members = [m for m in zf.namelist() if m != README_NAME]
+        zf.extractall(data_root, members)
+        zf.extract(README_NAME, data_root)
+    drives = []
+    # отмечаем заезды как готовые к работе
+    for drive_dir in sorted(data_root.glob("*/*_drive_*_sync")):
+        (drive_dir / ".complete").write_text("ok")
+        drives.append(drive_dir.name.split("_drive_")[1].split("_")[0])
+    return drives
