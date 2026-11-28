@@ -154,3 +154,150 @@ def make_frontend(name, n_features=2000, matcher="own"):
     if name == "klt":
         return KltFrontend(n_features=n_features)
     raise ValueError(f"Неизвестный фронтенд: {name!r} (доступны 'orb' и 'klt')")
+
+
+# оценка движения камеры по парам точек: 8-точечный алгоритм, RANSAC, метод Кабша
+
+def normalize_points(points, K):
+    """пиксели (N, 2) - нормированные координаты камеры (N, 2)"""
+    points = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+    # вычитаем центр кадра и делим на фокусное расстояние
+    x = (points[:, 0] - K[0, 2]) / K[0, 0]
+    y = (points[:, 1] - K[1, 2]) / K[1, 1]
+    return np.stack([x, y], axis=1)
+
+
+def add_ones(points):
+    """точки (N, 2) -> однородные координаты (N, 3): (x, y) -> (x, y, 1)."""
+    return np.hstack([points, np.ones((len(points), 1))])
+
+
+def hartley_transform(points):
+    """матрица 3x3 для нормировки точек перед 8-точечным алгоритмом. После неё центр точек находится в нуле, а среднее расстояние до центра равно sqrt2. Без нормировки решение получается неточным"""
+    center = points.mean(axis=0)
+    mean_distance = np.mean(np.linalg.norm(points - center, axis=1))
+    scale = np.sqrt(2.0) / max(mean_distance, 1e-12)
+    return np.array([[scale, 0.0, -scale * center[0]], [0.0, scale, -scale * center[1]], [0.0, 0.0, 1.0]])
+
+
+def equations_matrix(h1, h2):
+    """матрица A системы уравнений для существенной матрицы E. Каждая пара точек даёт одно уравнение x2^T * E * x1 = 0"""
+    rows = []
+    for a, b in zip(h1, h2):
+        rows.append([b[0] * a[0], b[0] * a[1], b[0] * a[2],
+                     b[1] * a[0], b[1] * a[1], b[1] * a[2],
+                     b[2] * a[0], b[2] * a[1], b[2] * a[2]])
+    return np.array(rows)
+
+
+def enforce_essential(E):
+    """исправляет матрицу так, чтобы она была существенной: у существенной матрицы сингулярные числа равны (1, 1, 0)"""
+    u, _, vt = np.linalg.svd(E)
+    return u @ np.diag([1.0, 1.0, 0.0]) @ vt
+
+
+def solve_essential(h1, h2, t1, t2):
+    """существенная матрица по нормированным однородным точкам h1, h2"""
+    A = equations_matrix(h1, h2)
+    _, _, vt = np.linalg.svd(A)
+    E = vt[-1].reshape(3, 3)
+    # возвращаемся от нормированных координат к исходным
+    E = t2.T @ E @ t1
+    return enforce_essential(E)
+
+
+def eight_point(x1, x2):
+    """8-точечный алгоритм: существенная матрица по 8 и более парам точек. x1, x2 - нормированные координаты одних и тех же точек на двух кадрах"""
+    if len(x1) < 8:
+        raise ValueError("Для 8-точечного алгоритма нужно не менее 8 пар точек")
+    # нормировка точек
+    t1, t2 = hartley_transform(x1), hartley_transform(x2)
+    h1 = add_ones(x1) @ t1.T
+    h2 = add_ones(x2) @ t2.T
+    # решение системы уравнений
+    return solve_essential(h1, h2, t1, t2)
+
+
+def sampson_distance(E, x1, x2):
+    """насколько каждая пара точек не согласуется с матрицей E. Возвращает квадрат расстояния Сэмпсона для каждой пары, для идеальной пары он равен нулю"""
+    h1, h2 = add_ones(x1), add_ones(x2)
+    Ex1 = h1 @ E.T       # E * x1 для каждой точки
+    Etx2 = h2 @ E        # E^T * x2 для каждой точки
+    # числитель: (x2^T E x1)^2
+    numerator = np.sum(h2 * Ex1, axis=1) ** 2
+    denominator = Ex1[:, 0] ** 2 + Ex1[:, 1] ** 2 + Etx2[:, 0] ** 2 + Etx2[:, 1] ** 2
+    return numerator / np.maximum(denominator, 1e-18)
+
+
+def estimate_essential_ransac(pts1, pts2, K, iterations=500, threshold_px=1.0, seed=0, refine_steps=2):
+    """существенная матрица методом RANSAC (собственная реализация). Среди пар точек есть ошибочные. RANSAC много раз берёт 8 случайных пар, строит по ним матрицу E и считает, сколько всех пар с ней согласуется. Побеждает матрица с наибольшим числом согласованных пар. Возвращает (E, маска согласованных пар); при неудаче E = None"""
+    # пиксели - нормированные координаты
+    x1, x2 = normalize_points(pts1, K), normalize_points(pts2, K)
+    n = len(x1)
+    if n < 8:
+        return None, np.zeros(n, dtype=bool)
+
+    # порог ошибки: из пикселей в нормированные координаты
+    threshold = (threshold_px / float(K[0, 0])) ** 2
+
+    # нормировка всех точек
+    t1, t2 = hartley_transform(x1), hartley_transform(x2)
+    h1 = add_ones(x1) @ t1.T
+    h2 = add_ones(x2) @ t2.T
+
+    # случайные восьмёрки пар (seed делает результат повторяемым)
+    rng = np.random.default_rng(seed)
+    samples = np.argsort(rng.random((iterations, n)), axis=1)[:, :8]
+
+    # перебор гипотез
+    best_E, best_inliers, best_count = None, None, -1
+    for sample in samples:
+        # матрица по восьми парам
+        E = solve_essential(h1[sample], h2[sample], t1, t2)
+        # сколько пар с ней согласуется
+        inliers = sampson_distance(E, x1, x2) < threshold
+        count = inliers.sum()
+        if count > best_count:
+            best_E, best_inliers, best_count = E, inliers, count
+    E, inliers = best_E, best_inliers
+
+    # уточнение: пересчёт матрицы по всем согласованным парам
+    for _ in range(refine_steps):
+        if inliers.sum() < 8:
+            break
+        refined = eight_point(x1[inliers], x2[inliers])
+        refined_inliers = sampson_distance(refined, x1, x2) < threshold
+        # уточнение принимается, только если согласованных пар не стало меньше
+        if refined_inliers.sum() < inliers.sum():
+            break
+        E, inliers = refined, refined_inliers
+
+    if inliers.sum() < 8:
+        return None, np.zeros(n, dtype=bool)
+    return E, inliers
+
+
+def estimate_essential_opencv(pts1, pts2, K, threshold_px=1.0):
+    """существенная матрица средствами OpenCV (5-точечный алгоритм)"""
+    n = len(pts1)
+    if n < 8:
+        return None, np.zeros(n, dtype=bool)
+    E, mask = cv2.findEssentialMat(
+        np.asarray(pts1, dtype=np.float64),
+        np.asarray(pts2, dtype=np.float64),
+        K,
+        method=cv2.RANSAC,
+        prob=0.999,
+        threshold=threshold_px,
+    )
+    if E is None or E.shape != (3, 3):
+        return None, np.zeros(n, dtype=bool)
+    return E, mask.ravel().astype(bool)
+
+
+def recover_relative_pose(E, pts1, pts2, K, inliers):
+    """поворот R и направление сдвига t камеры по матрице E (cv2.recoverPose). У задачи четыре решения; выбирается то, при котором точки находятся перед обеими камерами. Возвращает R, t (длина t равна 1) и число точек, прошедших эту проверку"""
+    p1 = np.asarray(pts1, dtype=np.float64)[inliers]
+    p2 = np.asarray(pts2, dtype=np.float64)[inliers]
+    count, R, t, _ = cv2.recoverPose(E, p1, p2, K)
+    return R, t.ravel(), int(count)
