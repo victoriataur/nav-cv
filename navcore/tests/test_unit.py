@@ -1,10 +1,13 @@
 """модульные тесты: отдельные алгоритмы на примерах с известным ответом"""
 
+import cv2
 import numpy as np
 import pytest
 
 from navcore.config import load_config
 from navcore.kitti import latlon_to_mercator, mercator_scale, mercator_to_latlon
+from navcore.metrics import rotation_angle_deg
+from navcore.odometry import estimate_essential_opencv, estimate_essential_ransac, recover_relative_pose
 
 # данные и настройки 
 
@@ -24,3 +27,50 @@ def test_config_missing_keys_use_defaults(tmp_path):
     assert config["data"]["camera"] == 3
     assert config["data"]["date"] == "2011_09_30"
     assert config["results_dir"].endswith("results")
+
+
+# одометрия 
+K = np.array([[700.0, 0, 600.0], [0, 700.0, 180.0], [0, 0, 1.0]])
+
+def make_scene(n=300, seed=0, yaw=0.03, direction=(0.1, -0.02, 1.0)):
+    """случайные точки сцены и их проекции на два кадра. Камера 2 получена из камеры 1 поворотом вокруг вертикальной оси и сдвигом
+    """
+    rng = np.random.default_rng(seed)
+    points = np.stack(
+        [rng.uniform(-8, 8, n), rng.uniform(-2, 2, n), rng.uniform(6, 40, n)], axis=1
+    )
+    R_cam2_in_cam1 = cv2.Rodrigues(np.array([0.0, yaw, 0.0]))[0]
+    center = np.array(direction, dtype=float)
+    center /= np.linalg.norm(center)
+    R = R_cam2_in_cam1.T
+    t = -R @ center
+    points2 = points @ R.T + t
+
+    def project(p):
+        uv = p @ K.T
+        return uv[:, :2] / uv[:, 2:3]
+
+    return project(points), project(points2), R, t
+
+
+@pytest.mark.parametrize("estimator", ["own", "opencv"])
+def test_ransac_recovers_pose_with_outliers(estimator):
+    pts1, pts2, R_true, t_true = make_scene(n=400, seed=4)
+    rng = np.random.default_rng(5)
+    pts1 = pts1 + rng.normal(0, 0.2, pts1.shape)
+    pts2 = pts2 + rng.normal(0, 0.2, pts2.shape)
+    outliers = rng.choice(400, 120, replace=False)          # 30 % ошибочных пар
+    pts2[outliers] = rng.uniform([0, 0], [1200, 370], (120, 2))
+
+    if estimator == "own":
+        E, inliers = estimate_essential_ransac(pts1, pts2, K, iterations=500, seed=0)
+    else:
+        E, inliers = estimate_essential_opencv(pts1, pts2, K)
+    assert E is not None
+    assert inliers.sum() > 230
+    assert inliers[outliers].mean() < 0.15
+
+    R, t, count = recover_relative_pose(E, pts1, pts2, K, inliers)
+    assert count > 200
+    assert rotation_angle_deg(R @ R_true.T) < 0.5
+    assert np.degrees(np.arccos(np.clip(t @ t_true, -1, 1))) < 3.0
