@@ -301,3 +301,176 @@ def recover_relative_pose(E, pts1, pts2, K, inliers):
     p2 = np.asarray(pts2, dtype=np.float64)[inliers]
     count, R, t, _ = cv2.recoverPose(E, p1, p2, K)
     return R, t.ravel(), int(count)
+
+
+# монокулярная визуальная одометрия: накопление траектории по кадрам камеры
+
+class VOConfig:
+    """настройки одометрии"""
+
+    def __init__(
+        self,
+        frontend="klt",
+        estimator="opencv",
+        matcher="own",
+        n_features=2000,
+        ransac_iterations=500,
+        threshold_px=1.0,
+        min_step_m=0.01,
+        min_inliers=30,
+        seed=0,
+    ):
+        self.frontend = frontend  # 'klt' (optical flow) или 'orb'
+        self.estimator = estimator  # 'opencv' (5 точек) или 'own' (свой RANSAC)
+        self.matcher = matcher  # сопоставление дескрипторов ORB: 'own' или 'opencv'
+        self.n_features = n_features
+        self.ransac_iterations = ransac_iterations
+        self.threshold_px = threshold_px
+        self.min_step_m = min_step_m     # ниже этого шага автомобиль считается стоящим
+        self.min_inliers = min_inliers
+        self.seed = seed
+
+    @staticmethod
+    def from_dict(values):
+        return VOConfig(**(values or {}))
+
+
+class VOResult:
+    """результат одометрии на заезде: позы камеры и автомобиля по кадрам"""
+
+    def __init__(self, poses_cam, poses_imu, frames, steps, config):
+        self.poses_cam = poses_cam  # T_world_cam, (N, 4, 4)
+        self.poses_imu = poses_imu  # T_world_imu, (N, 4, 4)
+        self.frames = frames  # номера кадров заезда
+        self.steps = steps  # служебная информация по шагам
+        self.config = config
+
+    @property
+    def positions(self):
+        return self.poses_imu[:, :3, 3]
+
+    def status_counts(self):
+        counts = {}
+        for step in self.steps:
+            counts[step["status"]] = counts.get(step["status"], 0) + 1
+        return counts
+
+
+class MonoVO:
+    """оценка относительного движения камеры между двумя кадрами"""
+
+    def __init__(self, K, config=None, frontend=None):
+        self.K = np.asarray(K, dtype=np.float64)
+        self.config = config or VOConfig()
+        # способ поиска одинаковых точек на двух кадрах
+        self.frontend = frontend or make_frontend(
+            self.config.frontend, self.config.n_features, self.config.matcher
+        )
+        # поворот на прошлом шаге (нужен, если текущий шаг оценить не удалось)
+        self._last_rotation = np.eye(3)
+
+    def _estimate(self, pts1, pts2):
+        # собственный RANSAC или библиотечный алгоритм по настройке
+        if self.config.estimator == "own":
+            return estimate_essential_ransac(
+                pts1,
+                pts2,
+                self.K,
+                iterations=self.config.ransac_iterations,
+                threshold_px=self.config.threshold_px,
+                seed=self.config.seed,
+            )
+        if self.config.estimator == "opencv":
+            return estimate_essential_opencv(pts1, pts2, self.K, self.config.threshold_px)
+        raise ValueError(f"Неизвестный estimator: {self.config.estimator!r}")
+
+    def _motion_model(self, step_m):
+        """запасная модель: поворот как на прошлом шаге, сдвиг вперёд на step_m"""
+        T = np.eye(4)
+        T[:3, :3] = self._last_rotation
+        T[2, 3] = step_m
+        return T
+
+    def step(self, prev_gray, cur_gray, step_m, mask=None, cur_mask=None):
+        """возвращает (T_rel, info): позу текущей камеры в системе предыдущей"""
+        info = {"matches": 0, "inliers": 0, "status": "ok"}
+        # одинаковые точки на прошлом и текущем кадре
+        pts1, pts2 = self.frontend.track(prev_gray, cur_gray, mask, cur_mask)
+        info["matches"] = int(len(pts1))
+
+        # автомобиль стоит - положение не меняется
+        if step_m < self.config.min_step_m:
+            info["status"] = "stationary"
+            self._last_rotation = np.eye(3)
+            return np.eye(4), info
+
+        # если точек слишком мало то используем запасную модель движения
+        if len(pts1) < self.config.min_inliers:
+            info["status"] = "few_matches"
+            return self._motion_model(step_m), info
+
+        # существенная матрица по парам точек
+        E, inliers = self._estimate(pts1, pts2)
+        if E is None or inliers.sum() < self.config.min_inliers:
+            info["status"] = "motion_model"
+            return self._motion_model(step_m), info
+
+        # поворот и направление сдвига камеры
+        R, t, count = recover_relative_pose(E, pts1, pts2, self.K, inliers)
+        info["inliers"] = count
+        rotation = R.T
+        direction = -R.T @ t  # направление движения камеры
+        # проверка: автомобиль едет вперёд, значит камера должна сместиться вперёд
+        if count < self.config.min_inliers or direction[2] <= 0:
+            # вырожденная оценка (малый сдвиг) или «движение назад»
+            info["status"] = "motion_model"
+            return self._motion_model(step_m), info
+
+        T = np.eye(4)
+        T[:3, :3] = rotation
+        # длина шага берётся из скорости автомобиля (по одной камере масштаб не определить)
+        T[:3, 3] = direction * step_m
+        self._last_rotation = rotation
+        return T, info
+
+
+def visual_odometry(drive, config=None, start=0, end=None, masks=None, frontend=None, progress=None):
+    """одометрия на заезде (объект с интерфейсом KittiRawDrive). Начальная поза берётся из эталона: до потери GPS положение и курс известны"""
+    if not isinstance(config, VOConfig):
+        config = VOConfig.from_dict(config)
+    end = len(drive) if end is None else min(end, len(drive))
+    if end - start < 2:
+        raise ValueError("Для одометрии нужно не менее двух кадров")
+
+    # одометрия и длины шагов между кадрами (скорость * время)
+    vo = MonoVO(drive.calib.K, config, frontend)
+    step_lengths = np.abs(drive.speeds[start + 1 : end]) * np.diff(drive.timestamps[start:end])
+
+    poses_cam = np.tile(np.eye(4), (end - start, 1, 1))
+    # начальная поза известна: до потери GPS положение и курс заданы
+    poses_cam[0] = drive.poses_cam[start]
+    steps = []
+
+    prev_gray = drive.load_gray(start)
+    prev_mask = masks(start) if masks else None
+    for i in range(1, end - start):
+        cur_gray = drive.load_gray(start + i)
+        cur_mask = masks(start + i) if masks else None
+        T_rel, info = vo.step(prev_gray, cur_gray, float(step_lengths[i - 1]), prev_mask, cur_mask)
+        # новая поза = старая поза, умноженная на перемещение за шаг
+        poses_cam[i] = poses_cam[i - 1] @ T_rel
+        info["frame"] = start + i
+        steps.append(info)
+        prev_gray, prev_mask = cur_gray, cur_mask
+        if progress:
+            progress(i, end - start - 1)
+
+    # от позы камеры к позе автомобиля
+    poses_imu = poses_cam @ drive.calib.T_cam_imu
+    return VOResult(
+        poses_cam=poses_cam,
+        poses_imu=poses_imu,
+        frames=np.arange(start, end),
+        steps=steps,
+        config=vars(config),
+    )
