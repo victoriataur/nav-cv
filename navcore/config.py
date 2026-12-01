@@ -21,6 +21,8 @@ DEFAULTS = {
         "ransac_iterations": 500,
         "threshold_px": 1.0,
         "min_step_m": 0.01,
+        "rotation_only_below_m": 0.1,
+        "use_rotation_only": True,
         "min_inliers": 30,
         "seed": 0,
     },
