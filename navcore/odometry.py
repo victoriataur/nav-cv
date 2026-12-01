@@ -1,7 +1,10 @@
 """визуальная одометрия: сопоставление точек, геометрия двух кадров, накопление траектории"""
+
 import cv2
 import numpy as np
 
+
+# собственная реализация сопоставления бинарных дескрипторов ORB
 
 def hamming_distance_matrix(desc1, desc2):
     """матрица расстояний Хэмминга между двумя наборами дескрипторов"""
@@ -28,7 +31,7 @@ def match_descriptors(desc1, desc2, ratio=0.8, cross_check=True):
     # расстояния между всеми парами дескрипторов
     distances = hamming_distance_matrix(desc1, desc2)
     rows = np.arange(len(desc1))
-    # для каждой точки первого кадра - ближайшая точка второго
+    # для каждой точки первого кадра — ближайшая точка второго
     best = np.argmin(distances, axis=1)
     # тест отношения: лучший кандидат должен быть заметно ближе второго
     two_smallest = np.partition(distances, 1, axis=1)[:, :2].astype(np.float64)
@@ -65,7 +68,7 @@ class OrbFrontend:
         return points, descriptors
 
     def track(self, prev_gray, cur_gray, mask=None, cur_mask=None):
-        # признаки предыдущего кадра уже посчитаны на прошлом шаге
+        # точки прошлого кадра уже найдены на предыдущем шаге, берём готовые
         if self._cached_image is prev_gray:
             pts1, desc1 = self._cached_features
         else:
@@ -85,7 +88,7 @@ class OrbFrontend:
 
 
 def _match_opencv(desc1, desc2, ratio):
-    """библиотечное сопоставление (для сравнения с собственным)."""
+    """библиотечное сопоставление (для сравнения с собственным)"""
     matcher = cv2.BFMatcher(cv2.NORM_HAMMING)
     forward = matcher.knnMatch(desc1, desc2, k=2)
     reverse = {m.queryIdx: m.trainIdx for m in matcher.match(desc2, desc1)}
@@ -120,7 +123,7 @@ class KltFrontend:
         )
         if corners is None or len(corners) < 8:
             return _EMPTY, _EMPTY
-        # каждый угол сместился на текущем кадре (метод Лукаса-Канаде)
+        # куда каждый угол сместился на текущем кадре (метод Лукаса-Канаде)
         forward, status_f, _ = cv2.calcOpticalFlowPyrLK(prev_gray, cur_gray, corners, None, **self.lk_params)
         # обратное прослеживание: точка должна вернуться на своё место
         backward, status_b, _ = cv2.calcOpticalFlowPyrLK(cur_gray, prev_gray, forward, None, **self.lk_params)
@@ -148,7 +151,7 @@ class KltFrontend:
 
 
 def make_frontend(name, n_features=2000, matcher="own"):
-    """создаёт фронтенд по имени: 'orb' или 'klt'."""
+    """создаёт фронтенд по имени: 'orb' или 'klt'"""
     if name == "orb":
         return OrbFrontend(n_features=n_features, matcher=matcher)
     if name == "klt":
@@ -303,6 +306,60 @@ def recover_relative_pose(E, pts1, pts2, K, inliers):
     return R, t.ravel(), int(count)
 
 
+def bearing_vectors(points, K):
+    """пиксели - единичные лучи из камеры к точкам (N, 3)"""
+    rays = add_ones(normalize_points(points, K))
+    return rays / np.linalg.norm(rays, axis=1, keepdims=True)
+
+
+def kabsch_rotation(f1, f2):
+    """метод Кабша: поворот R, который лучше всего переводит лучи f1 в f2. Возвращает матрицу 3x3"""
+    # матрица связи двух наборов лучей
+    H = f1.T @ f2
+    u, _, vt = np.linalg.svd(H)
+    # поправка, чтобы получился поворот, а не зеркальное отражение
+    d = np.sign(np.linalg.det(vt.T @ u.T))
+    return vt.T @ np.diag([1.0, 1.0, d]) @ u.T
+
+
+def estimate_rotation_ransac(pts1, pts2, K, iterations=200, threshold_px=1.5, seed=0):
+    """поворот камеры между кадрами, когда она почти не сместилась. Поворот ищется методом RANSAC по двум случайным парам лучей.
+    Возвращает (R, маска согласованных пар)"""
+    n = len(pts1)
+    if n < 2:
+        return None, np.zeros(n, dtype=bool)
+
+    # лучи к точкам на двух кадрах
+    f1, f2 = bearing_vectors(pts1, K), bearing_vectors(pts2, K)
+    # допустимая ошибка луча (угол в радианах)
+    threshold = threshold_px / float(K[0, 0])
+
+    # случайные пары лучей
+    rng = np.random.default_rng(seed)
+    samples = np.argsort(rng.random((iterations, n)), axis=1)[:, :2]
+
+    # перебор гипотез
+    best_inliers, best_count = None, -1
+    for sample in samples:
+        R = kabsch_rotation(f1[sample], f2[sample])
+        # ошибка: расстояние между повёрнутым лучом и лучом второго кадра
+        errors = np.linalg.norm(f1 @ R.T - f2, axis=1)
+        inliers = errors < threshold
+        if inliers.sum() > best_count:
+            best_inliers, best_count = inliers, inliers.sum()
+    inliers = best_inliers
+    if inliers.sum() < 2:
+        return None, np.zeros(n, dtype=bool)
+
+    # уточнение поворота по всем согласованным лучам
+    R = kabsch_rotation(f1[inliers], f2[inliers])
+    refined = np.linalg.norm(f1 @ R.T - f2, axis=1) < threshold
+    if refined.sum() >= inliers.sum():
+        inliers = refined
+        R = kabsch_rotation(f1[inliers], f2[inliers])
+    return R, inliers
+
+
 # монокулярная визуальная одометрия: накопление траектории по кадрам камеры
 
 class VOConfig:
@@ -317,6 +374,8 @@ class VOConfig:
         ransac_iterations=500,
         threshold_px=1.0,
         min_step_m=0.01,
+        rotation_only_below_m=0.1,
+        use_rotation_only=True,
         min_inliers=30,
         seed=0,
     ):
@@ -326,7 +385,9 @@ class VOConfig:
         self.n_features = n_features
         self.ransac_iterations = ransac_iterations
         self.threshold_px = threshold_px
-        self.min_step_m = min_step_m     # ниже этого шага автомобиль считается стоящим
+        self.min_step_m = min_step_m  # ниже этого шага автомобиль считается стоящим
+        self.rotation_only_below_m = rotation_only_below_m  # ниже этого шага ищется только поворот
+        self.use_rotation_only = use_rotation_only  # выключается для сравнения «до оптимизации»
         self.min_inliers = min_inliers
         self.seed = seed
 
@@ -391,6 +452,30 @@ class MonoVO:
         T[2, 3] = step_m
         return T
 
+    def _rotation_only(self, pts1, pts2, step_m, info):
+        """шаг при малом сдвиге: поворот по лучам, сдвиг вперёд на step_m"""
+        # оптимизация 1
+        # изначально при малом сдвиге камеры поворот брался с прошлого шага, и курс терялся
+        # теперь поворот оценивается отдельно по лучам (метод Кабша с RANSAC).
+        if not self.config.use_rotation_only:
+            # вариант «до оптимизации» оставлен для сравнения
+            info["status"] = "motion_model"
+            return self._motion_model(step_m), info
+        # поворот камеры по лучам
+        R, inliers = estimate_rotation_ransac(pts1, pts2, self.K, seed=self.config.seed)
+        if R is None or inliers.sum() < self.config.min_inliers:
+            info["status"] = "motion_model"
+            return self._motion_model(step_m), info
+        # поворот найден: сдвиг считаем направленным вперёд
+        info["status"] = "rotation_only"
+        info["inliers"] = int(inliers.sum())
+        T = np.eye(4)
+        T[:3, :3] = R.T
+        T[2, 3] = step_m
+        # R и t описывают переход точек из первого кадра во второй, движение камеры - обратное
+        self._last_rotation = R.T
+        return T, info
+
     def step(self, prev_gray, cur_gray, step_m, mask=None, cur_mask=None):
         """возвращает (T_rel, info): позу текущей камеры в системе предыдущей"""
         info = {"matches": 0, "inliers": 0, "status": "ok"}
@@ -404,16 +489,19 @@ class MonoVO:
             self._last_rotation = np.eye(3)
             return np.eye(4), info
 
-        # если точек слишком мало то используем запасную модель движения
+        # если точек слишком мало, то используем запасную модель движения
         if len(pts1) < self.config.min_inliers:
             info["status"] = "few_matches"
             return self._motion_model(step_m), info
 
+        # сдвиг очень мал - направление сдвига не определить, ищем только поворот
+        if step_m < self.config.rotation_only_below_m:
+            return self._rotation_only(pts1, pts2, step_m, info)
+
         # существенная матрица по парам точек
         E, inliers = self._estimate(pts1, pts2)
         if E is None or inliers.sum() < self.config.min_inliers:
-            info["status"] = "motion_model"
-            return self._motion_model(step_m), info
+            return self._rotation_only(pts1, pts2, step_m, info)
 
         # поворот и направление сдвига камеры
         R, t, count = recover_relative_pose(E, pts1, pts2, self.K, inliers)
@@ -423,8 +511,7 @@ class MonoVO:
         # проверка: автомобиль едет вперёд, значит камера должна сместиться вперёд
         if count < self.config.min_inliers or direction[2] <= 0:
             # вырожденная оценка (малый сдвиг) или «движение назад»
-            info["status"] = "motion_model"
-            return self._motion_model(step_m), info
+            return self._rotation_only(pts1, pts2, step_m, info)
 
         T = np.eye(4)
         T[:3, :3] = rotation
