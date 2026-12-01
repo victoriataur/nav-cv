@@ -1,18 +1,27 @@
+"""запуск этапов обработки данных и экспериментов"""
+
 import argparse
 import json
+import time
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+import numpy as np
 
 from navcore.config import load_config
 from navcore.kitti import build_dataset_archive, ensure_drive, KittiRawDrive
-from navcore.plots import plot_speed, plot_trajectories
+from navcore.metrics import position_errors, trajectory_report
+from navcore.odometry import visual_odometry, VOConfig
+from navcore.plots import plot_position_errors, plot_speed, plot_trajectories
+
+# четыре варианта одометрии: способ поиска точек + способ оценки движения
+VO_VARIANTS = [("klt", "own"), ("klt", "opencv"), ("orb", "own"), ("orb", "opencv")]
 
 
-# вспомогательные функции 
+# вспомогательные функции
 
 def load_drive(config, drive_id, download=True):
-    """загружает заезд KITTI """ 
+    """загружает заезд KITTI, при необходимости скачивает его"""
     data = config["data"]
     if download:
         ensure_drive(data["root"], data["date"], drive_id)
@@ -20,15 +29,15 @@ def load_drive(config, drive_id, download=True):
 
 
 def save_json(path, payload):
-    """сохранение словаря в файл JSON"""
+    """сохраняет словарь в файл JSON"""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-# данные 
+# данные
 
 def run_reference(config, drive_id, download=True):
-    """эталонная траектория заезда: график пути, график скорости"""
+    """эталонная траектория заезда: графики пути и скорости, сводка"""
     drive = load_drive(config, drive_id, download)
     out_dir = Path(config["results_dir"]) / "reference" / drive_id
 
@@ -41,24 +50,112 @@ def run_reference(config, drive_id, download=True):
                save_path=out_dir / "speed.png")
     plt.close("all")
 
-    # число кадров, длина пути, скорость
+    # сводка: число кадров, длина пути, скорость
     summary = drive.summary()
     save_json(out_dir / "summary.json", summary)
     return summary
 
 
+# визуальная одометрия
+
+def run_vo_experiment(config, drive_id, frontend=None, estimator=None, max_frames=None,
+                      download=True, drive=None):
+    """одометрия на заезде: траектория, ошибка и метрики"""
+    drive = drive or load_drive(config, drive_id, download)
+
+    # настройки одометрии; вариант можно поменять параметрами
+    vo_config = VOConfig.from_dict(config["vo"])
+    if frontend:
+        vo_config.frontend = frontend
+    if estimator:
+        vo_config.estimator = estimator
+
+    # запуск одометрии с замером времени
+    started = time.time()
+    result = visual_odometry(drive, vo_config, end=max_frames)
+    elapsed = time.time() - started
+
+    # метрики: сравнение с эталонной траекторией
+    n = len(result.frames)
+    reference = drive.poses_imu[:n]
+    report = trajectory_report(result.poses_imu, reference)
+    report["drive"] = drive_id
+    report["frontend"] = vo_config.frontend
+    report["estimator"] = vo_config.estimator
+    report["ms_per_frame"] = round(elapsed / max(n - 1, 1) * 1000, 1)
+    report["step_status"] = result.status_counts()
+    report["mean_matches"] = round(float(np.mean([s["matches"] for s in result.steps])), 1)
+    report["mean_inliers"] = round(float(np.mean([s["inliers"] for s in result.steps])), 1)
+
+    # графики: траектория и ошибка положения по времени
+    name = f"{vo_config.frontend}_{vo_config.estimator}"
+    out_dir = Path(config["results_dir"]) / "vo" / drive_id / name
+    plot_trajectories({"эталон (OXTS)": reference[:, :3, 3], f"одометрия ({name})": result.positions},
+                      title=f"Визуальная одометрия, заезд {drive_id}",
+                      save_path=out_dir / "trajectory.png")
+    errors = position_errors(result.positions[:, :2], reference[:, :2, 3])
+    plot_position_errors(drive.timestamps[:n], {name: errors},
+                         title=f"Ошибка положения без коррекции, заезд {drive_id}",
+                         save_path=out_dir / "error.png")
+    plt.close("all")
+
+    # сохранение поз (нужны следующим этапам) и метрик
+    np.save(out_dir / "poses_imu.npy", result.poses_imu)
+    save_json(out_dir / "metrics.json", report)
+    return report
+
+
+def run_vo_comparison(config, drive_id, max_frames=None, download=True):
+    """сравнение четырёх вариантов одометрии на одном заезде"""
+    drive = load_drive(config, drive_id, download)
+
+    # каждый вариант считается отдельно
+    reports = []
+    for frontend, estimator in VO_VARIANTS:
+        report = run_vo_experiment(config, drive_id, frontend, estimator, max_frames, drive=drive)
+        reports.append(report)
+        print(f"  {frontend}+{estimator}: ATE {report['ate_rmse_m']} м, "
+              f"конечная ошибка {report['final_error_percent']} %", flush=True)
+
+    # общие графики всех вариантов
+    out_dir = Path(config["results_dir"]) / "vo" / drive_id
+    n = reports[0]["frames"]
+    trajectories = {"эталон (OXTS)": drive.positions[:n]}
+    errors = {}
+    for report in reports:
+        name = f"{report['frontend']}_{report['estimator']}"
+        poses = np.load(out_dir / name / "poses_imu.npy")
+        trajectories[name] = poses[:, :3, 3]
+        errors[name] = position_errors(poses[:, :2, 3], drive.positions[:n, :2])
+    plot_trajectories(trajectories, title=f"Сравнение вариантов одометрии, заезд {drive_id}",
+                      save_path=out_dir / "comparison_trajectory.png")
+    plot_position_errors(drive.timestamps[:n], errors,
+                         title=f"Ошибка положения без коррекции, заезд {drive_id}",
+                         save_path=out_dir / "comparison_error.png")
+    plt.close("all")
+
+    save_json(out_dir / "comparison.json", {"drive": drive_id, "variants": reports})
+    return reports
+
+
+# командная строка
 
 def make_parser():
-    """описание команд и их параметров"""
+    """команды и их параметры"""
     parser = argparse.ArgumentParser(description="Навигация ТС при неустойчивом GPS на основе компьютерного зрения")
     parser.add_argument("--config", default=None, help="путь к файлу настроек")
     commands = parser.add_subparsers(dest="command", required=True)
 
     # у всех команд, кроме dataset, есть номер заезда
-    for name in ("reference",):
+    for name in ("reference", "vo", "vo-compare"):
         command = commands.add_parser(name)
         command.add_argument("--drive", default="0016", help="номер заезда, например 0016")
         command.add_argument("--no-download", action="store_true", help="не скачивать данные")
+        if name in ("vo", "vo-compare"):
+            command.add_argument("--max-frames", type=int, default=None, help="обработать только первые N кадров")
+        if name == "vo":
+            command.add_argument("--frontend", choices=["klt", "orb"], default=None)
+            command.add_argument("--estimator", choices=["own", "opencv"], default=None)
 
     dataset = commands.add_parser("dataset")
     dataset.add_argument("--out", default="dataset_kitti_nav.zip", help="куда сохранить архив")
@@ -73,6 +170,10 @@ def main():
     # выбор этапа по названию команды
     if args.command == "reference":
         result = run_reference(config, args.drive, download)
+    elif args.command == "vo":
+        result = run_vo_experiment(config, args.drive, args.frontend, args.estimator, args.max_frames, download)
+    elif args.command == "vo-compare":
+        result = run_vo_comparison(config, args.drive, args.max_frames, download)
     else:  # dataset
         data = config["data"]
         for drive_id in data["drives"]:
@@ -86,4 +187,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()               
+    main()
