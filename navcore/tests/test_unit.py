@@ -7,7 +7,13 @@ import pytest
 from navcore.config import load_config
 from navcore.kitti import latlon_to_mercator, mercator_scale, mercator_to_latlon
 from navcore.metrics import rotation_angle_deg
-from navcore.odometry import estimate_essential_opencv, estimate_essential_ransac, recover_relative_pose
+from navcore.odometry import (
+    bearing_vectors,
+    estimate_essential_opencv,
+    estimate_essential_ransac,
+    estimate_rotation_ransac,
+    recover_relative_pose,
+)
 
 # данные и настройки 
 
@@ -74,3 +80,16 @@ def test_ransac_recovers_pose_with_outliers(estimator):
     assert count > 200
     assert rotation_angle_deg(R @ R_true.T) < 0.5
     assert np.degrees(np.arccos(np.clip(t @ t_true, -1, 1))) < 3.0
+
+
+def test_rotation_ransac_pure_rotation_with_outliers():
+    pts1, pts2, R_true, _ = make_scene(n=300, seed=13, yaw=0.04, direction=(0, 0, 1e-9))
+    # сдвиг мал, пересчитываем pts2 как чистый поворот
+    f2 = bearing_vectors(pts1, K) @ R_true.T
+    pts2 = (f2 @ K.T)[:, :2] / (f2 @ K.T)[:, 2:3]
+    rng = np.random.default_rng(14)
+    outliers = rng.choice(300, 90, replace=False)
+    pts2[outliers] = rng.uniform([0, 0], [1200, 370], (90, 2))
+    R, inliers = estimate_rotation_ransac(pts1, pts2, K)
+    assert rotation_angle_deg(R @ R_true.T) < 0.05
+    assert inliers.sum() >= 205 and inliers[outliers].mean() < 0.1
