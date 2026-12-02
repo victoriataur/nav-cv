@@ -1,6 +1,8 @@
 """детектор объектов: данные KITTI Object, применение и обучение модели YOLO"""
 
+import csv
 import json
+import shutil
 import zipfile
 from pathlib import Path
 
@@ -8,6 +10,7 @@ import cv2
 import numpy as np
 
 from navcore.kitti import download_file
+from navcore.metrics import evaluate_detections, remap_labels
 
 
 # подготовка KITTI Object 2D для обучения детектора
@@ -18,7 +21,7 @@ LABELS_ZIP = "data_object_label_2.zip"
 
 # шесть классов детектора
 CLASSES = ["Car", "Van", "Truck", "Pedestrian", "Cyclist", "Tram"]
-# тип объекта в разметке KITTI - класс проекта, None - область «не учитывать»
+# тип объекта в разметке KITTI - класс проекта; None - область «не учитывать»
 KITTI_TO_CLASS = {
     "Car": "Car",
     "Van": "Van",
@@ -47,7 +50,7 @@ COCO_TO_GROUP = {"car": "vehicle", "truck": "vehicle", "bus": "vehicle", "person
 def parse_kitti_label(path):
     """читает файл разметки KITTI: список {'type', 'box': [x1, y1, x2, y2]}"""
     objects = []
-    # одна строка — один объект
+    # одна строка - один объект
     for line in Path(path).read_text().splitlines():
         parts = line.split()
         if len(parts) < 8:
@@ -320,3 +323,163 @@ def detections_mask(shape, detections, margin=8, min_score=0.25):
         # область рамки (с запасом) запрещается
         mask[y1:y2, x1:x2] = 0
     return mask
+
+
+# дообучение детектора YOLO и оценка его качества
+
+def read_training_log(run_dir):
+    """читает results.csv, который Ultralytics ведёт во время обучения"""
+    path = Path(run_dir) / "results.csv"
+    if not path.exists():
+        return []
+    # журнал обучения - таблица CSV, одна строка на эпоху
+    with open(path, newline="") as file:
+        return [
+            {key.strip(): float(value) for key, value in row.items() if value.strip()}
+            for row in csv.DictReader(file)
+        ]
+
+
+def is_training_finished(checkpoint):
+    """True, если контрольная точка относится к завершённому обучению. По окончании обучения Ultralytics удаляет из файла состояние оптимизатора и записывает номер эпохи -1"""
+    import torch
+
+    # читаем контрольную точку
+    state = torch.load(str(checkpoint), map_location="cpu", weights_only=False)
+    return state.get("epoch", -1) == -1 or state.get("optimizer") is None
+
+
+def train_detector(
+    data_yaml,
+    runs_dir,
+    name="kitti_yolo11s",
+    base_weights="yolo11s.pt",
+    epochs=30,
+    imgsz=960,
+    batch=8,
+    patience=8,
+    device=None,
+    workers=2,
+    seed=0,
+    fraction=1.0,
+):
+    """обучает (или продолжает обучать) детектор, возвращает сводку. runs_dir/name - папка запуска: weights/last.pt (последняя эпоха), weights/best.pt (лучшая по проверочной выборке), results.csv, графики"""
+    from ultralytics import YOLO
+
+    # папка этого обучения: веса, журнал, графики
+    run_dir = Path(runs_dir) / name
+    last = run_dir / "weights" / "last.pt"
+    done = len(read_training_log(run_dir))
+
+    # три случая: обучение уже закончено, оборвалось или ещё не начиналось
+    if last.exists() and is_training_finished(last):
+        # обучение уже завершено в прошлой сессии - повторно не запускаем
+        status = "already_finished"
+    elif last.exists():
+        # сессия оборвалась - продолжаем с последней сохранённой эпохи
+        YOLO(str(last)).train(resume=True)
+        status = "resumed"
+    else:
+        # новое обучение из модели, обученной на COCO
+        YOLO(base_weights).train(
+            data=str(data_yaml),
+            project=str(runs_dir),
+            name=name,
+            exist_ok=True,
+            epochs=epochs,
+            imgsz=imgsz,
+            batch=batch,
+            patience=patience,
+            device=device,
+            workers=workers,
+            seed=seed,
+            plots=True,
+            fraction=fraction,
+        )
+        status = "trained"
+    # сводка по итогам
+    log = read_training_log(run_dir)
+    return {
+        "status": status,
+        "run_dir": str(run_dir),
+        "best_weights": str(run_dir / "weights" / "best.pt"),
+        "epochs_done": len(log),
+        "epochs_before": done,
+        "last_epoch": log[-1] if log else {},
+    }
+
+
+def validate_with_ultralytics(weights, data_yaml, imgsz=960, batch=8, device=None):
+    """стандартная оценка Ultralytics на проверочной выборке (для сверки)"""
+    from ultralytics import YOLO
+
+    # стандартная проверка библиотеки на проверочной выборке
+    metrics = YOLO(str(weights)).val(
+        data=str(data_yaml), imgsz=imgsz, batch=batch, device=device, plots=False, verbose=False
+    )
+    names = metrics.names
+    per_class = {
+        names[int(index)]: round(float(ap), 4)
+        for index, ap in zip(metrics.box.ap_class_index, metrics.box.ap50)
+    }
+    return {
+        "precision": round(float(metrics.box.mp), 4),
+        "recall": round(float(metrics.box.mr), 4),
+        "mAP50": round(float(metrics.box.map50), 4),
+        "mAP50_95": round(float(metrics.box.map), 4),
+        "AP50_per_class": per_class,
+    }
+
+
+def load_val_ground_truth(dataset_root):
+    """пути к кадрам проверочной выборки и их полная разметка"""
+    dataset_root = Path(dataset_root)
+    annotations = json.loads((dataset_root / "val_annotations.json").read_text(encoding="utf-8"))
+    ids = sorted(annotations)
+    images = [str(dataset_root / "images" / "val" / f"{image_id}.jpg") for image_id in ids]
+    return images, [annotations[image_id] for image_id in ids]
+
+
+def evaluate_models(
+    dataset_root,
+    finetuned_weights,
+    baseline_weights="yolo11s.pt",
+    imgsz=960,
+    batch=16,
+    device=None,
+    predictions_conf=0.01,
+):
+    """сравнение дообученной модели с исходной (COCO) собственными метриками. 1. Дообученная модель оценивается по шести классам проекта. 2. Обе модели сравниваются по укрупнённым группам (транспорт, пешеход), потому что у модели COCO другой набор классов"""
+    # кадры проверочной выборки и их разметка
+    images, ground_truth = load_val_ground_truth(dataset_root)
+
+    # дообученная модель: оценка по шести классам
+    finetuned = Detector(finetuned_weights, conf=predictions_conf, imgsz=imgsz, device=device)
+    finetuned_predictions = finetuned.detect_many(images, batch=batch)
+    by_class = evaluate_detections(ground_truth, finetuned_predictions, CLASSES)
+
+    # обе модели: оценка по общим группам «транспорт» и «пешеход»
+    group_truth = remap_labels(ground_truth, CLASS_TO_GROUP, to_ignore=True)
+    finetuned_groups = evaluate_detections(
+        group_truth, remap_labels(finetuned_predictions, CLASS_TO_GROUP), GROUPS
+    )
+
+    baseline = Detector(
+        baseline_weights, conf=predictions_conf, imgsz=imgsz, class_map=COCO_TO_GROUP, device=device
+    )
+    baseline_groups = evaluate_detections(group_truth, baseline.detect_many(images, batch=batch), GROUPS)
+
+    return {
+        "val_images": len(images),
+        "finetuned_by_class": by_class,
+        "groups": {"baseline_coco": baseline_groups, "finetuned": finetuned_groups},
+    }
+
+
+def register_weights(best_weights, target, info):
+    """копирует лучшие веса в папку проекта и кладёт рядом описание модели (JSON)"""
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(best_weights, target)
+    target.with_suffix(".json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+    return target
