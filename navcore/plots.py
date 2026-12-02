@@ -1,20 +1,24 @@
 """графики и картинки: траектории, рамки объектов, кадры итогового видео"""
 
 from pathlib import Path
+
+import cv2
 import matplotlib
 
 
-# графики только сохраняются в файлы
+# графики траекторий, скорости и ошибки положения
+
+# режим без окна: графики только сохраняются в файлы
 matplotlib.use("Agg", force=False)
 import matplotlib.pyplot as plt
 import numpy as np
 
 
 def plot_trajectories(trajectories, title="", save_path=None):
-    """рисует одну или несколько траекторий на плоскости «восток-север». Возвращает объект Figure при save_path сохраняет png"""
+    """рисует одну или несколько траекторий на плоскости «восток-север», возвращает объект Figure, при save_path сохраняет png"""
     # новый рисунок
     fig, ax = plt.subplots(figsize=(7, 7))
-    # каждая траектория - это отдельная линия
+    # каждая траектория - отдельная линия
     for label, points in trajectories.items():
         points = np.asarray(points)
         ax.plot(points[:, 0], points[:, 1], label=label, linewidth=1.8)
@@ -45,7 +49,7 @@ def plot_speed(timestamps, speeds, title="", save_path=None):
     ax.set_ylabel("Скорость, м/с")
     ax.set_title(title)
     ax.grid(True, alpha=0.3)
-    # вторая ось справа с той же скоростью
+    # вторая ось справа та же скорость в км/ч
     kmh = ax.secondary_yaxis("right", functions=(lambda v: v * 3.6, lambda v: v / 3.6))
     kmh.set_ylabel("км/ч")
     fig.tight_layout()
@@ -121,4 +125,49 @@ def _save(fig, save_path):
     if save_path is not None:
         save_path = Path(save_path)
         save_path.parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(save_path, dpi=150) 
+        fig.savefig(save_path, dpi=150)
+
+
+# отрисовка результатов детектора на кадре
+
+# цвет рамки для каждого класса (R, G, B)
+COLORS = {
+    "Car": (60, 180, 75),
+    "Van": (0, 130, 200),
+    "Truck": (245, 130, 48),
+    "Pedestrian": (230, 25, 75),
+    "Cyclist": (145, 30, 180),
+    "Tram": (70, 240, 240),
+    "vehicle": (60, 180, 75),
+    "pedestrian": (230, 25, 75),
+}
+
+
+def draw_detections(image, detections, min_score=0.25):
+    """возвращает копию кадра (BGR) с рамками, названиями классов и уверенностью"""
+    # рисуем на копии, исходный кадр не меняется
+    canvas = image.copy()
+    for box, score, label in zip(detections["boxes"], detections["scores"], detections["labels"]):
+        # неуверенные детекции не рисуем
+        if score < min_score:
+            continue
+        # углы рамки в целых пикселях
+        x1, y1, x2, y2 = (int(round(v)) for v in box)
+        color = COLORS.get(label, (255, 255, 255))[::-1]  # RGB -> BGR
+        # рамка объекта
+        cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 2)
+        # подпись: класс и уверенность на цветной плашке
+        text = f"{label} {score:.2f}"
+        (width, height), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+        cv2.rectangle(canvas, (x1, max(y1 - height - 6, 0)), (x1 + width + 4, max(y1, height + 6)), color, -1)
+        cv2.putText(
+            canvas,
+            text,
+            (x1 + 2, max(y1 - 4, height + 2)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (0, 0, 0),
+            1,
+            cv2.LINE_AA,
+        )
+    return canvas
