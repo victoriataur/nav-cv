@@ -5,10 +5,10 @@ import numpy as np
 import pytest
 
 from navcore.config import load_config
-from navcore.kitti import latlon_to_mercator, mercator_scale, mercator_to_latlon
 from navcore.fusion import EkfConfig, PoseEKF
 from navcore.gps import GpsMonitor
-from navcore.metrics import rotation_angle_deg
+from navcore.kitti import latlon_to_mercator, mercator_scale, mercator_to_latlon
+from navcore.metrics import evaluate_class, iou_matrix, rotation_angle_deg
 from navcore.odometry import (
     bearing_vectors,
     estimate_essential_opencv,
@@ -68,7 +68,7 @@ def test_ransac_recovers_pose_with_outliers(estimator):
     rng = np.random.default_rng(5)
     pts1 = pts1 + rng.normal(0, 0.2, pts1.shape)
     pts2 = pts2 + rng.normal(0, 0.2, pts2.shape)
-    outliers = rng.choice(400, 120, replace=False)       # 30 % ошибочных пар
+    outliers = rng.choice(400, 120, replace=False)                 # 30 % ошибочных пар
     pts2[outliers] = rng.uniform([0, 0], [1200, 370], (120, 2))
 
     if estimator == "own":
@@ -114,4 +114,30 @@ def test_monitor_decisions():
     assert monitor.decide(2.0, True, 50.0, 2.0) == "low_accuracy"
     assert monitor.decide(3.0, True, 1.0, 100.0) == "outlier"
     assert monitor.counts == {"missing": 1, "low_accuracy": 1, "outlier": 1, "accepted": 1, "forced": 0}
-  
+
+
+# метрики детекции
+
+def test_iou_known_values():
+    a = [[0, 0, 10, 10]]
+    b = [[0, 0, 10, 10], [5, 0, 15, 10], [20, 20, 30, 30], [0, 0, 5, 5]]
+    assert np.allclose(iou_matrix(a, b), [[1.0, 1 / 3, 0.0, 0.25]])
+    assert iou_matrix(np.zeros((0, 4)), b).shape == (0, 4)
+
+
+def _gt(boxes, labels=None, ignore=()):
+    return {"boxes": boxes, "labels": labels or ["Car"] * len(boxes), "ignore": list(ignore)}
+
+
+def _pred(boxes, scores, labels=None):
+    return {"boxes": boxes, "scores": scores, "labels": labels or ["Car"] * len(boxes)}
+
+
+def test_false_positive_and_miss():
+    truth = [_gt([[0, 0, 10, 10], [50, 50, 60, 60]])]
+    # верная рамка (0.9), ложная с большей уверенностью, чем ничего (0.8), второй объект пропущен
+    preds = [_pred([[0, 0, 10, 10], [100, 100, 110, 110]], [0.9, 0.8])]
+    result = evaluate_class(truth, preds, "Car")
+    assert result["ap"] == pytest.approx(0.5)
+    assert (result["precision"], result["recall"]) == (1.0, 0.5)       # рабочая точка: порог 0.9
+    assert (result["n_gt"], result["n_pred"]) == (2, 2)
