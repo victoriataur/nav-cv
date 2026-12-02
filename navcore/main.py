@@ -1,4 +1,4 @@
-"""запуск этапов обработки данных и экспериментов"""
+"""главный файл проекта: запуск этапов обработки данных и экспериментов"""
 
 import argparse
 import json
@@ -9,6 +9,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from navcore.config import load_config
+from navcore.fusion import run_gps_experiment
 from navcore.kitti import build_dataset_archive, ensure_drive, KittiRawDrive
 from navcore.metrics import position_errors, trajectory_report
 from navcore.odometry import visual_odometry, VOConfig
@@ -63,7 +64,7 @@ def run_vo_experiment(config, drive_id, frontend=None, estimator=None, max_frame
     """одометрия на заезде: траектория, ошибка и метрики"""
     drive = drive or load_drive(config, drive_id, download)
 
-    # настройки одометрии; вариант можно поменять параметрами
+    # настройки одометрии
     vo_config = VOConfig.from_dict(config["vo"])
     if frontend:
         vo_config.frontend = frontend
@@ -138,7 +139,41 @@ def run_vo_comparison(config, drive_id, max_frames=None, download=True):
     return reports
 
 
+def load_or_run_vo(config, drive, drive_id):
+    """позы одометрии из сохранённого файла или новый расчёт"""
+    name = f"{config['vo']['frontend']}_{config['vo']['estimator']}"
+    path = Path(config["results_dir"]) / "vo" / drive_id / name / "poses_imu.npy"
+    if path.exists():
+        poses = np.load(path)
+        # файл подходит, только если в нём столько же кадров, сколько в заезде
+        if len(poses) == len(drive):
+            return poses
+    print(f"Расчёт одометрии, заезд {drive_id} ({name})", flush=True)
+    run_vo_experiment(config, drive_id, drive=drive)
+    return np.load(path)
+
+
+# навигация при сбоях GPS
+
+def run_gps_denied(config, drive_id, download=True):
+    """сценарии сбоев GPS: только GPS, только одометрия и фильтр Калмана"""
+    drive = load_drive(config, drive_id, download)
+    vo_poses = load_or_run_vo(config, drive, drive_id)
+    out_dir = Path(config["results_dir"]) / "gps" / drive_id
+    return run_gps_experiment(drive.poses_imu, drive.timestamps, vo_poses, config,
+                              out_dir=out_dir, label=f"заезд {drive_id}")
+
+
 # командная строка
+
+def print_gps_table(rows):
+    """таблица результатов эксперимента с GPS"""
+    print(f"{'Сценарий':<42}{'Способ':<20}{'RMSE':>8}{'Макс. при сбое':>16}{'В конце сбоя':>14}")
+    for row in rows:
+        fault_max = row["fault_max_m"] if row["fault_max_m"] is not None else "-"
+        fault_end = row["fault_end_m"] if row["fault_end_m"] is not None else "-"
+        print(f"{row['title']:<42}{row['method_title']:<20}{row['rmse_m']:>8}{fault_max:>16}{fault_end:>14}")
+
 
 def make_parser():
     """команды и их параметры"""
@@ -147,7 +182,7 @@ def make_parser():
     commands = parser.add_subparsers(dest="command", required=True)
 
     # у всех команд, кроме dataset, есть номер заезда
-    for name in ("reference", "vo", "vo-compare"):
+    for name in ("reference", "vo", "vo-compare", "gps"):
         command = commands.add_parser(name)
         command.add_argument("--drive", default="0016", help="номер заезда, например 0016")
         command.add_argument("--no-download", action="store_true", help="не скачивать данные")
@@ -174,6 +209,9 @@ def main():
         result = run_vo_experiment(config, args.drive, args.frontend, args.estimator, args.max_frames, download)
     elif args.command == "vo-compare":
         result = run_vo_comparison(config, args.drive, args.max_frames, download)
+    elif args.command == "gps":
+        print_gps_table(run_gps_denied(config, args.drive, download))
+        result = None
     else:  # dataset
         data = config["data"]
         for drive_id in data["drives"]:
