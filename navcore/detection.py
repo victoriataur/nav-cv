@@ -1,0 +1,252 @@
+"""детектор объектов: данные KITTI Object, применение и обучение модели YOLO"""
+
+import json
+import zipfile
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from navcore.kitti import download_file
+
+
+KITTI_OBJECT_URL = "https://s3.eu-central-1.amazonaws.com/avg-kitti"
+IMAGES_ZIP = "data_object_image_2.zip"
+LABELS_ZIP = "data_object_label_2.zip"
+
+# шесть классов детектора
+CLASSES = ["Car", "Van", "Truck", "Pedestrian", "Cyclist", "Tram"]
+# тип KITTI -> класс проекта; None — область «не учитывать»
+# тип объекта в разметке KITTI -> класс проекта
+KITTI_TO_CLASS = {
+    "Car": "Car",
+    "Van": "Van",
+    "Truck": "Truck",
+    "Tram": "Tram",
+    "Pedestrian": "Pedestrian",
+    "Person_sitting": "Pedestrian",
+    "Cyclist": "Cyclist",
+    "Misc": None,
+    "DontCare": None,
+}
+
+# укрупнённые группы для сравнения с моделью, обученной на COCO: у неё другие
+# классы (нет Van, Cyclist), поэтому сравнение ведётся по общим понятиям, общие группы для сравнения с моделью COCO
+GROUPS = ["vehicle", "pedestrian"]
+CLASS_TO_GROUP = {
+    "Car": "vehicle",
+    "Van": "vehicle",
+    "Truck": "vehicle",
+    "Pedestrian": "pedestrian",
+    "Cyclist": None,
+    "Tram": None,
+}  # None - «не учитывать» при сравнении
+COCO_TO_GROUP = {"car": "vehicle", "truck": "vehicle", "bus": "vehicle", "person": "pedestrian"}
+
+
+def parse_kitti_label(path):
+    """читает файл разметки KITTI: список {'type', 'box': [x1, y1, x2, y2]}"""
+    objects = []
+    # одна строка - один объект
+    for line in Path(path).read_text().splitlines():
+        parts = line.split()
+        if len(parts) < 8:
+            continue
+        # тип объекта и рамка: левый, верхний, правый, нижний край
+        objects.append({"type": parts[0], "box": [float(v) for v in parts[4:8]]})
+    return objects
+
+
+def to_yolo_lines(objects, width, height):
+    """строки разметки YOLO: 'класс cx cy w h' в долях размера кадра"""
+    lines = []
+    for obj in objects:
+        # тип объекта KITTI - класс проекта; лишние типы пропускаются
+        name = KITTI_TO_CLASS.get(obj["type"])
+        if name is None:
+            continue
+        x1, y1, x2, y2 = obj["box"]
+        # рамка обрезается по границам кадра
+        x1, x2 = np.clip([x1, x2], 0, width)
+        y1, y2 = np.clip([y1, y2], 0, height)
+        if x2 - x1 < 1 or y2 - y1 < 1:
+            continue
+        # формат YOLO: класс, центр и размер рамки в долях кадра
+        lines.append(
+            f"{CLASSES.index(name)} {(x1 + x2) / 2 / width:.6f} {(y1 + y2) / 2 / height:.6f} "
+            f"{(x2 - x1) / width:.6f} {(y2 - y1) / height:.6f}"
+        )
+    return lines
+
+
+def split_ids(ids, val_fraction=0.15, seed=0):
+    """случайное воспроизводимое разбиение на обучающую и проверочную выборки"""
+    # случайный порядок кадров; seed делает разбиение повторяемым
+    order = np.random.default_rng(seed).permutation(len(ids))
+    # первые n_val кадров случайного порядка - проверочная выборка
+    n_val = int(round(len(ids) * val_fraction))
+    val = sorted(ids[i] for i in order[:n_val])
+    train = sorted(ids[i] for i in order[n_val:])
+    return train, val
+
+
+def download_kitti_object(raw_root, verbose=True):
+    """скачивает KITTI Object 2D (около 12,6 ГБ) и распаковывает обучающую часть"""
+    raw_root = Path(raw_root)
+    marker = raw_root / ".complete"
+    if marker.exists():
+        return raw_root
+    # разметка и кадры скачиваются и распаковываются по очереди
+    for archive_name, prefix in ((LABELS_ZIP, "training/label_2/"), (IMAGES_ZIP, "training/image_2/")):
+        archive = download_file(f"{KITTI_OBJECT_URL}/{archive_name}", raw_root / archive_name, verbose)
+        with zipfile.ZipFile(archive) as zf:
+            members = [m for m in zf.namelist() if m.startswith(prefix)]
+            if verbose:
+                print(f"  распаковка {len(members)} файлов из {archive_name}...")
+            zf.extractall(raw_root, members)
+        archive.unlink()
+    marker.write_text("ok")
+    return raw_root
+
+
+def convert_frame(image_id, image_dir, label_dir, out_root, split, jpeg_quality):
+    """один кадр KITTI - JPEG и разметка YOLO. Возвращает (строки разметки, полную разметку в пикселях)"""
+    # чтение кадра и его разметки
+    image = cv2.imread(str(image_dir / f"{image_id}.png"), cv2.IMREAD_COLOR)
+    if image is None:
+        raise IOError(f"Не удалось прочитать кадр {image_id}")
+    height, width = image.shape[:2]
+    objects = parse_kitti_label(label_dir / f"{image_id}.txt")
+    # кадр сохраняется в JPEG
+    cv2.imwrite(str(out_root / "images" / split / f"{image_id}.jpg"), image,
+                [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality])
+    # разметка в формате YOLO
+    lines = to_yolo_lines(objects, width, height)
+    (out_root / "labels" / split / f"{image_id}.txt").write_text("\n".join(lines) + ("\n" if lines else ""))
+    # полная разметка в пикселях: нужные классы и области «не учитывать»
+    annotation = {
+        "width": width,
+        "height": height,
+        "boxes": [o["box"] for o in objects if KITTI_TO_CLASS.get(o["type"])],
+        "labels": [KITTI_TO_CLASS[o["type"]] for o in objects if KITTI_TO_CLASS.get(o["type"])],
+        "ignore": [o["box"] for o in objects if KITTI_TO_CLASS.get(o["type"], None) is None],
+    }
+    return lines, annotation
+
+
+def write_dataset_yaml(out_root):
+    """файл с описанием набора данных для обучения"""
+    yaml_text = (
+        "# Набор данных проекта для детектора: KITTI Object 2D в формате YOLO\n"
+        f"path: {out_root.resolve().as_posix()}\n"
+        "train: images/train\n"
+        "val: images/val\n"
+        "names:\n" + "".join(f"  {i}: {name}\n" for i, name in enumerate(CLASSES))
+    )
+    (out_root / "dataset.yaml").write_text(yaml_text, encoding="utf-8")
+
+
+def prepare_yolo_dataset(
+    raw_root, out_root, val_fraction=0.15, seed=0, jpeg_quality=92, limit=None, verbose=True
+):
+    """преобразует KITTI Object в набор данных YOLO, возвращает сводку. raw_root - папка с training/image_2 и training/label_2; out_root - куда записать images/, labels/, dataset.yaml, val_annotations.json; limit  -  взять только первые limit кадров (для быстрых проверок)"""
+    raw_root, out_root = Path(raw_root), Path(out_root)
+    # папки с кадрами и разметкой
+    image_dir, label_dir = raw_root / "training" / "image_2", raw_root / "training" / "label_2"
+    # номера кадров, у которых есть разметка
+    ids = sorted(p.stem for p in image_dir.glob("*.png") if (label_dir / f"{p.stem}.txt").exists())
+    if limit:
+        ids = ids[:limit]
+    if not ids:
+        raise FileNotFoundError(f"Не найдены кадры с разметкой в {raw_root}")
+    # разбиение на обучающую и проверочную выборки
+    train_ids, val_ids = split_ids(ids, val_fraction, seed)
+
+    # счётчики объектов по классам
+    counts = {split: dict.fromkeys(CLASSES, 0) for split in ("train", "val")}
+    val_annotations = {}
+    # обучающая и проверочная выборки обрабатываются одинаково
+    for split, split_ids_ in (("train", train_ids), ("val", val_ids)):
+        (out_root / "images" / split).mkdir(parents=True, exist_ok=True)
+        (out_root / "labels" / split).mkdir(parents=True, exist_ok=True)
+        for number, image_id in enumerate(split_ids_):
+            lines, annotation = convert_frame(image_id, image_dir, label_dir, out_root, split, jpeg_quality)
+            # подсчёт объектов по классам
+            for line in lines:
+                counts[split][CLASSES[int(line.split()[0])]] += 1
+            # для проверочной выборки сохраняется полная разметка в пикселях
+            if split == "val":
+                val_annotations[image_id] = annotation
+            if verbose and (number + 1) % 1000 == 0:
+                print(f"  {split}: {number + 1} / {len(split_ids_)}")
+
+    # описание набора данных и разметка проверочной выборки
+    write_dataset_yaml(out_root)
+    (out_root / "val_annotations.json").write_text(json.dumps(val_annotations), encoding="utf-8")
+    summary = {
+        "train_images": len(train_ids),
+        "val_images": len(val_ids),
+        "objects": counts,
+        "classes": CLASSES,
+        "val_fraction": val_fraction,
+        "seed": seed,
+    }
+    (out_root / "summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return summary
+
+
+README_TEXT = """Набор данных детектора проекта «Навигация транспортных средств в условиях
+неустойчивого сигнала GPS на основе компьютерного зрения»
+
+Источник: KITTI Vision Benchmark Suite, Object Detection Evaluation 2012 (2D)
+          https://www.cvlibs.net/datasets/kitti/eval_object.php
+Авторы:   Geiger A., Lenz P., Urtasun R. Are we ready for Autonomous Driving?
+          The KITTI Vision Benchmark Suite // CVPR. 2012.
+Лицензия: Creative Commons Attribution-NonCommercial-ShareAlike 3.0.
+
+Изменения относительно исходных данных: кадры пересохранены в JPEG, разметка
+переведена в формат YOLO, типы объектов объединены в классы проекта,
+кадры разделены на обучающую и проверочную выборки.
+
+Состав:
+  images/train, images/val   кадры (JPEG)
+  labels/train, labels/val   разметка YOLO: класс cx cy w h (в долях кадра)
+  dataset.yaml               описание набора для обучения
+  val_annotations.json       полная разметка проверочной выборки в пикселях
+  summary.json               число кадров и объектов по классам
+"""
+
+
+def pack_yolo_dataset(out_root, archive_path):
+    """упаковывает подготовленный набор в один архив (файл датасета детектора)"""
+    out_root, archive_path = Path(out_root), Path(archive_path)
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = archive_path.with_name(archive_path.name + ".part")
+    # все файлы подготовленного набора
+    files = sorted(p for p in out_root.rglob("*") if p.is_file() and p.name != "DATASET_README.txt")
+    with zipfile.ZipFile(temporary, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr("DATASET_README.txt", README_TEXT)
+        for file in files:
+            zf.write(file, file.relative_to(out_root).as_posix())
+    temporary.replace(archive_path)
+    return {
+        "path": str(archive_path),
+        "size_mb": round(archive_path.stat().st_size / 1e6, 1),
+        "files": len(files) + 1,
+    }
+
+
+def restore_yolo_dataset(archive_path, out_root):
+    """распаковывает архив набора и исправляет путь в dataset.yaml под новое место"""
+    out_root = Path(out_root)
+    out_root.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(archive_path) as zf:
+        zf.extractall(out_root)
+    yaml_path = out_root / "dataset.yaml"
+    lines = yaml_path.read_text(encoding="utf-8").splitlines()
+    # путь в dataset.yaml исправляется под новое место
+    lines = [f"path: {out_root.resolve().as_posix()}" if line.startswith("path:") else line for line in lines]
+    yaml_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return yaml_path
