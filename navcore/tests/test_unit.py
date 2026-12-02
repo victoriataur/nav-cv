@@ -6,6 +6,8 @@ import pytest
 
 from navcore.config import load_config
 from navcore.kitti import latlon_to_mercator, mercator_scale, mercator_to_latlon
+from navcore.fusion import EkfConfig, PoseEKF
+from navcore.gps import GpsMonitor
 from navcore.metrics import rotation_angle_deg
 from navcore.odometry import (
     bearing_vectors,
@@ -15,7 +17,7 @@ from navcore.odometry import (
     recover_relative_pose,
 )
 
-# данные и настройки 
+# данные и настройки
 
 def test_mercator_roundtrip():
     scale = mercator_scale(49.0)
@@ -35,12 +37,13 @@ def test_config_missing_keys_use_defaults(tmp_path):
     assert config["results_dir"].endswith("results")
 
 
-# одометрия 
+# одометрия
+
 K = np.array([[700.0, 0, 600.0], [0, 700.0, 180.0], [0, 0, 1.0]])
 
+
 def make_scene(n=300, seed=0, yaw=0.03, direction=(0.1, -0.02, 1.0)):
-    """случайные точки сцены и их проекции на два кадра. Камера 2 получена из камеры 1 поворотом вокруг вертикальной оси и сдвигом
-    """
+    """случайные точки сцены и их проекции на два кадра. Камера 2 получена из камеры 1 поворотом вокруг вертикальной оси и сдвигом"""
     rng = np.random.default_rng(seed)
     points = np.stack(
         [rng.uniform(-8, 8, n), rng.uniform(-2, 2, n), rng.uniform(6, 40, n)], axis=1
@@ -65,7 +68,7 @@ def test_ransac_recovers_pose_with_outliers(estimator):
     rng = np.random.default_rng(5)
     pts1 = pts1 + rng.normal(0, 0.2, pts1.shape)
     pts2 = pts2 + rng.normal(0, 0.2, pts2.shape)
-    outliers = rng.choice(400, 120, replace=False)          # 30 % ошибочных пар
+    outliers = rng.choice(400, 120, replace=False)       # 30 % ошибочных пар
     pts2[outliers] = rng.uniform([0, 0], [1200, 370], (120, 2))
 
     if estimator == "own":
@@ -84,7 +87,7 @@ def test_ransac_recovers_pose_with_outliers(estimator):
 
 def test_rotation_ransac_pure_rotation_with_outliers():
     pts1, pts2, R_true, _ = make_scene(n=300, seed=13, yaw=0.04, direction=(0, 0, 1e-9))
-    # сдвиг мал, пересчитываем pts2 как чистый поворот
+    # сдвиг пренебрежимо мал: пересчитываем pts2 как чистый поворот
     f2 = bearing_vectors(pts1, K) @ R_true.T
     pts2 = (f2 @ K.T)[:, :2] / (f2 @ K.T)[:, 2:3]
     rng = np.random.default_rng(14)
@@ -93,3 +96,22 @@ def test_rotation_ransac_pure_rotation_with_outliers():
     R, inliers = estimate_rotation_ransac(pts1, pts2, K)
     assert rotation_angle_deg(R @ R_true.T) < 0.05
     assert inliers.sum() >= 205 and inliers[outliers].mean() < 0.1
+
+
+# фильтр Калмана и монитор GPS
+
+def test_ekf_update_pulls_towards_measurement():
+    ekf = PoseEKF(0.0, 0.0, 0.0, EkfConfig(init_sigma_xy_m=10.0))
+    d2 = ekf.update(np.array([3.0, 4.0]), sigma=0.1)
+    assert d2 > 0
+    assert np.allclose(ekf.position, [3.0, 4.0], atol=0.01)
+
+
+def test_monitor_decisions():
+    monitor = GpsMonitor()
+    assert monitor.decide(0.0, False) == "missing"
+    assert monitor.decide(1.0, True, 1.0, 2.0) == "accepted"
+    assert monitor.decide(2.0, True, 50.0, 2.0) == "low_accuracy"
+    assert monitor.decide(3.0, True, 1.0, 100.0) == "outlier"
+    assert monitor.counts == {"missing": 1, "low_accuracy": 1, "outlier": 1, "accepted": 1, "forced": 0}
+  
