@@ -1,8 +1,13 @@
 """объединение одометрии и GPS: фильтр Калмана, три способа оценки положения, эксперимент"""
 
+import json
+from pathlib import Path
+
+import matplotlib.pyplot as plt
 import numpy as np
 
-from navcore.gps import GpsMonitor
+from navcore.gps import GpsMonitor, MonitorConfig, simulate_gps, standard_scenarios
+from navcore.plots import plot_gps_scenario
 
 
 # расширенный фильтр Калмана (EKF): объединение визуальной одометрии и GPS
@@ -27,11 +32,11 @@ class EkfConfig:
         init_sigma_xy_m=1.0,
         init_sigma_theta_deg=3.0,
     ):
-        self.k_forward = k_forward                    # ошибка шага вдоль движения, доля от шага
-        self.k_lateral = k_lateral                    # ошибка шага поперёк движения, доля от шага
-        self.sigma_step_m = sigma_step_m              # постоянная составляющая ошибки шага, м
-        self.sigma_theta_deg = sigma_theta_deg        # ошибка поворота за шаг, градусы
-        self.init_sigma_xy_m = init_sigma_xy_m        # начальная неопределённость положения, м
+        self.k_forward = k_forward                   # ошибка шага вдоль движения, доля от шага
+        self.k_lateral = k_lateral                   # ошибка шага поперёк движения, доля от шага
+        self.sigma_step_m = sigma_step_m             # постоянная составляющая ошибки шага, м
+        self.sigma_theta_deg = sigma_theta_deg       # ошибка поворота за шаг, градусы
+        self.init_sigma_xy_m = init_sigma_xy_m       # начальная неопределённость положения, м
         self.init_sigma_theta_deg = init_sigma_theta_deg  # начальная неопределённость курса, градусы
 
     @staticmethod
@@ -69,9 +74,9 @@ class PoseEKF:
         c, s = np.cos(theta), np.sin(theta)
         # шаг вперёд и влево переводится в сдвиг на восток и на север
         self.state = np.array([x + c * dx - s * dy, y + s * dx + c * dy, wrap_angle(theta + dtheta)])
-        # F — как ошибка состояния переходит на следующий шаг (производные модели)
+        # F - как ошибка состояния переходит на следующий шаг (производные модели)
         F = np.array([[1.0, 0.0, -s * dx - c * dy], [0.0, 1.0, c * dx - s * dy], [0.0, 0.0, 1.0]])
-        # G — поворот ошибки одометрии из системы автомобиля в мир
+        # G - поворот ошибки одометрии из системы автомобиля в мир
         G = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
         # ошибка одометрии растёт с длиной шага
         step = float(np.hypot(dx, dy))
@@ -142,7 +147,7 @@ def integrate_motion(start_xy, start_theta, motion):
 
 
 def gps_only_track(gps, timestamps, window_s=3.0, max_extrapolation_s=2.0):
-    """положение только по GPS. Возвращает (N, 2). Между измерениями положение экстраполируется по скорости, найденной из самих измерений (прямая по методу наименьших квадратов за последние window_s секунд). Экстраполяция длится не дольше max_extrapolation_s: после этого положение «замирает», как в навигаторе без других датчиков"""
+    """положение только по GPS, озвращает (N, 2). Между измерениями положение экстраполируется по скорости, найденной из самих измерений (прямая по методу наименьших квадратов за последние window_s секунд). Экстраполяция длится не дольше max_extrapolation_s: после этого положение «замирает», как в навигаторе без других датчиков"""
     n = len(timestamps)
     track = np.zeros((n, 2))
     times = []
@@ -173,11 +178,11 @@ class FusionResult:
     """результат работы фильтра на заезде"""
 
     def __init__(self, states, sigma, decisions, status, counts):
-        self.states = states  # (N, 3): x, y, курс
-        self.sigma = sigma  # (N,): оценка неопределённости положения, м
-        self.decisions = decisions                   # решение монитора по каждому кадру
-        self.status = status                         # состояние сигнала по каждому кадру
-        self.counts = counts                         # сколько раз принято каждое решение
+        self.states = states                               # (N, 3): x, y, курс
+        self.sigma = sigma                                 # (N,): оценка неопределённости положения, м
+        self.decisions = decisions                         # решение монитора по каждому кадру
+        self.status = status                               # состояние сигнала по каждому кадру
+        self.counts = counts                               # сколько раз принято каждое решение
 
 
 def run_fusion(motion, gps, timestamps, start_theta, ekf_config=None, monitor_config=None):
@@ -230,7 +235,7 @@ def error_summary(errors, timestamps, scenario):
 def compare_methods(
     reference_xy, timestamps, motion, gps, start_theta, scenario, ekf_config=None, monitor_config=None
 ):
-    """три способа на одном сценарии. Возвращает траектории, ошибки и сводки"""
+    """три способа на одном сценарии, возвращает траектории, ошибки и сводки"""
     first = int(np.argmax(gps.valid))
     # три способа получают одни и те же измерения и одну и ту же одометрию
     fusion = run_fusion(motion, gps, timestamps, start_theta, ekf_config, monitor_config)
@@ -249,3 +254,73 @@ def compare_methods(
         "summary": {name: error_summary(err, timestamps, scenario) for name, err in errors.items()},
         "fusion": fusion,
     }
+
+
+# эксперимент «неустойчивый GPS»: сценарии сбоев на одном заезде
+
+METRICS = ("rmse_m", "max_m", "fault_rmse_m", "fault_max_m", "fault_end_m")
+
+
+def run_scenario(scenario, reference_xy, timestamps, motion, start_theta, config, out_dir, label):
+    """один сценарий сбоя: несколько повторов с разным шумом GPS, возвращает результаты повторов"""
+    gps_config = config["gps"]
+    ekf_config = EkfConfig.from_dict(config.get("ekf"))
+    monitor_config = MonitorConfig.from_dict(config.get("monitor"))
+    runs = []
+    for seed in range(int(gps_config["seeds"])):
+        # измерения GPS с шумом этого повтора
+        gps = simulate_gps(reference_xy, timestamps, scenario,
+                           sigma=gps_config["sigma_m"], rate_hz=gps_config["rate_hz"], seed=seed)
+        # три способа оценки положения
+        result = compare_methods(reference_xy, timestamps, motion, gps, start_theta, scenario, ekf_config, monitor_config)
+        runs.append(result)
+        # график строится для первого повтора
+        if seed == 0 and out_dir is not None:
+            plot_gps_scenario(reference_xy, timestamps,
+                              {METHODS[name]: track for name, track in result["tracks"].items()},
+                              {METHODS[name]: err for name, err in result["errors"].items()},
+                              gps.xy, scenario.intervals(),
+                              title=f"{scenario.title}{', ' + label if label else ''}",
+                              save_path=Path(out_dir) / f"{scenario.name}.png")
+            plt.close("all")
+    return runs
+
+
+def table_rows(scenario, runs):
+    """строки таблицы для сценария: по одной на способ, метрики усреднены по повторам"""
+    rows = []
+    for method in METHODS:
+        row = {"scenario": scenario.name, "title": scenario.title, "method": method, "method_title": METHODS[method]}
+        for metric in METRICS:
+            values = [run["summary"][method][metric] for run in runs if metric in run["summary"][method]]
+            row[metric] = round(float(np.mean(values)), 2) if values else None
+        # для фильтра Калмана - сколько раз монитор принял каждое решение
+        if method == "fusion":
+            counts = runs[0]["fusion"].counts
+            row["monitor"] = {key: int(np.mean([run["fusion"].counts[key] for run in runs])) for key in counts}
+        rows.append(row)
+    return rows
+
+
+def run_gps_experiment(reference_poses, timestamps, vo_poses, config, out_dir=None, scenarios=None, label=""):
+    """запускает все сценарии, возвращает строки таблицы (по одной на сценарий и способ). reference_poses, vo_poses - (N, 4, 4) T_world_imu: эталон и одометрия; config - словарь с разделами gps, ekf, monitor"""
+    # эталонные положения, начальный курс и перемещения по одометрии
+    reference_xy = reference_poses[:, :2, 3]
+    start_theta = float(np.arctan2(reference_poses[0, 1, 0], reference_poses[0, 0, 0]))
+    motion = relative_motion_2d(vo_poses)
+    # по умолчанию стандартный набор сценариев
+    if scenarios is None:
+        scenarios = standard_scenarios(float(timestamps[-1] - timestamps[0]))
+
+    rows = []
+    for scenario in scenarios:
+        runs = run_scenario(scenario, reference_xy, timestamps, motion, start_theta, config, out_dir, label)
+        rows += table_rows(scenario, runs)
+
+    # таблица сохраняется в файл
+    if out_dir is not None:
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        summary = {"label": label, "gps": config["gps"], "rows": rows}
+        (out_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    return rows
