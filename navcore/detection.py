@@ -10,14 +10,15 @@ import numpy as np
 from navcore.kitti import download_file
 
 
+# подготовка KITTI Object 2D для обучения детектора
+
 KITTI_OBJECT_URL = "https://s3.eu-central-1.amazonaws.com/avg-kitti"
 IMAGES_ZIP = "data_object_image_2.zip"
 LABELS_ZIP = "data_object_label_2.zip"
 
 # шесть классов детектора
 CLASSES = ["Car", "Van", "Truck", "Pedestrian", "Cyclist", "Tram"]
-# тип KITTI -> класс проекта; None — область «не учитывать»
-# тип объекта в разметке KITTI -> класс проекта
+# тип объекта в разметке KITTI - класс проекта, None - область «не учитывать»
 KITTI_TO_CLASS = {
     "Car": "Car",
     "Van": "Van",
@@ -30,8 +31,7 @@ KITTI_TO_CLASS = {
     "DontCare": None,
 }
 
-# укрупнённые группы для сравнения с моделью, обученной на COCO: у неё другие
-# классы (нет Van, Cyclist), поэтому сравнение ведётся по общим понятиям, общие группы для сравнения с моделью COCO
+# общие группы для сравнения с моделью COCO: у неё другие классы (нет Van, Cyclist)
 GROUPS = ["vehicle", "pedestrian"]
 CLASS_TO_GROUP = {
     "Car": "vehicle",
@@ -47,7 +47,7 @@ COCO_TO_GROUP = {"car": "vehicle", "truck": "vehicle", "bus": "vehicle", "person
 def parse_kitti_label(path):
     """читает файл разметки KITTI: список {'type', 'box': [x1, y1, x2, y2]}"""
     objects = []
-    # одна строка - один объект
+    # одна строка — один объект
     for line in Path(path).read_text().splitlines():
         parts = line.split()
         if len(parts) < 8:
@@ -61,7 +61,7 @@ def to_yolo_lines(objects, width, height):
     """строки разметки YOLO: 'класс cx cy w h' в долях размера кадра"""
     lines = []
     for obj in objects:
-        # тип объекта KITTI - класс проекта; лишние типы пропускаются
+        # тип объекта KITTI - класс проекта, лишние типы пропускаются
         name = KITTI_TO_CLASS.get(obj["type"])
         if name is None:
             continue
@@ -81,7 +81,7 @@ def to_yolo_lines(objects, width, height):
 
 def split_ids(ids, val_fraction=0.15, seed=0):
     """случайное воспроизводимое разбиение на обучающую и проверочную выборки"""
-    # случайный порядок кадров; seed делает разбиение повторяемым
+    # случайный порядок кадров, seed делает разбиение повторяемым
     order = np.random.default_rng(seed).permutation(len(ids))
     # первые n_val кадров случайного порядка - проверочная выборка
     n_val = int(round(len(ids) * val_fraction))
@@ -110,7 +110,7 @@ def download_kitti_object(raw_root, verbose=True):
 
 
 def convert_frame(image_id, image_dir, label_dir, out_root, split, jpeg_quality):
-    """один кадр KITTI - JPEG и разметка YOLO. Возвращает (строки разметки, полную разметку в пикселях)"""
+    """один кадр KITTI - JPEG и разметка YOLO, возвращает строки разметки, полную разметку в пикселях"""
     # чтение кадра и его разметки
     image = cv2.imread(str(image_dir / f"{image_id}.png"), cv2.IMREAD_COLOR)
     if image is None:
@@ -147,16 +147,14 @@ def write_dataset_yaml(out_root):
 
 
 def prepare_yolo_dataset(
-    raw_root, out_root, val_fraction=0.15, seed=0, jpeg_quality=92, limit=None, verbose=True
+    raw_root, out_root, val_fraction=0.15, seed=0, jpeg_quality=92, verbose=True
 ):
-    """преобразует KITTI Object в набор данных YOLO, возвращает сводку. raw_root - папка с training/image_2 и training/label_2; out_root - куда записать images/, labels/, dataset.yaml, val_annotations.json; limit  -  взять только первые limit кадров (для быстрых проверок)"""
+    """преобразует KITTI Object в набор данных YOLO, возвращает сводку. raw_root - папка с training/image_2 и training/label_2; out_root - куда записать images/, labels/, dataset.yaml, val_annotations.json"""
     raw_root, out_root = Path(raw_root), Path(out_root)
     # папки с кадрами и разметкой
     image_dir, label_dir = raw_root / "training" / "image_2", raw_root / "training" / "label_2"
     # номера кадров, у которых есть разметка
     ids = sorted(p.stem for p in image_dir.glob("*.png") if (label_dir / f"{p.stem}.txt").exists())
-    if limit:
-        ids = ids[:limit]
     if not ids:
         raise FileNotFoundError(f"Не найдены кадры с разметкой в {raw_root}")
     # разбиение на обучающую и проверочную выборки
@@ -197,25 +195,13 @@ def prepare_yolo_dataset(
     return summary
 
 
-README_TEXT = """Набор данных детектора проекта «Навигация транспортных средств в условиях
-неустойчивого сигнала GPS на основе компьютерного зрения»
+README_TEXT = """Набор данных детектора проекта: KITTI Object 2D в формате YOLO (кадры JPEG, разметка «класс cx cy w h»).
 
-Источник: KITTI Vision Benchmark Suite, Object Detection Evaluation 2012 (2D)
-          https://www.cvlibs.net/datasets/kitti/eval_object.php
-Авторы:   Geiger A., Lenz P., Urtasun R. Are we ready for Autonomous Driving?
-          The KITTI Vision Benchmark Suite // CVPR. 2012.
-Лицензия: Creative Commons Attribution-NonCommercial-ShareAlike 3.0.
+Источник: KITTI Vision Benchmark Suite, https://www.cvlibs.net/datasets/kitti/eval_object.php
+Авторы: Geiger A., Lenz P., Urtasun R.
+Лицензия: CC BY-NC-SA 3.0 (только некоммерческое использование, с указанием авторов).
 
-Изменения относительно исходных данных: кадры пересохранены в JPEG, разметка
-переведена в формат YOLO, типы объектов объединены в классы проекта,
-кадры разделены на обучающую и проверочную выборки.
-
-Состав:
-  images/train, images/val   кадры (JPEG)
-  labels/train, labels/val   разметка YOLO: класс cx cy w h (в долях кадра)
-  dataset.yaml               описание набора для обучения
-  val_annotations.json       полная разметка проверочной выборки в пикселях
-  summary.json               число кадров и объектов по классам
+Состав: images/ и labels/ (train, val), dataset.yaml, val_annotations.json, summary.json
 """
 
 
@@ -250,3 +236,87 @@ def restore_yolo_dataset(archive_path, out_root):
     lines = [f"path: {out_root.resolve().as_posix()}" if line.startswith("path:") else line for line in lines]
     yaml_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return yaml_path
+
+
+# детектор объектов дорожной сцены (обёртка над моделью YOLO из Ultralytics)
+
+class Detector:
+    def __init__(self, weights, conf=0.25, imgsz=960, class_map=None, device=None):
+        """weights - файл весов; class_map - перевод названий классов модели в названия проекта (классы, которых нет в словаре, отбрасываются)"""
+        from ultralytics import YOLO
+
+        self.model = YOLO(str(weights))
+        self.conf = conf
+        self.imgsz = imgsz
+        self.class_map = class_map
+        self.device = device
+        self.names = self.model.names
+
+    def detect(self, images):
+        """детекция на списке кадров (BGR-массивы или пути к файлам)"""
+        # запуск нейросети
+        results = self.model.predict(
+            images,
+            conf=self.conf,
+            imgsz=self.imgsz,
+            device=self.device,
+            verbose=False,
+        )
+        output = []
+        for result in results:
+            # рамки, уверенность и названия классов
+            boxes = result.boxes.xyxy.cpu().numpy().astype(float)
+            scores = result.boxes.conf.cpu().numpy().astype(float)
+            labels = [self.names[int(c)] for c in result.boxes.cls.cpu().numpy()]
+            # перевод названий классов модели в названия проекта
+            if self.class_map is not None:
+                keep = [i for i, label in enumerate(labels) if self.class_map.get(label)]
+                boxes, scores = boxes[keep], scores[keep]
+                labels = [self.class_map[labels[i]] for i in keep]
+            output.append(
+                {"boxes": boxes.round(1).tolist(), "scores": scores.round(4).tolist(), "labels": labels}
+            )
+        return output
+
+    def detect_many(self, images, batch=16, progress=None):
+        """детекция пакетами (чтобы не переполнить память видеокарты)"""
+        output = []
+        # кадры обрабатываются порциями, чтобы хватило памяти видеокарты
+        for start in range(0, len(images), batch):
+            output.extend(self.detect(images[start : start + batch]))
+            if progress:
+                progress(min(start + batch, len(images)), len(images))
+        return output
+
+
+def detect_drive(drive, detector, cache_path=None, batch=16, progress=None):
+    """детекции на всех кадрах заезда, результат сохраняется и переиспользуется. Сохранённый файл нужен одометрии (маскирование), трекеру и веб-приложению: нейросеть запускается один раз на заезд"""
+    # если детекции заезда уже сохранены, нейросеть не запускается
+    if cache_path is not None and Path(cache_path).exists():
+        cached = json.loads(Path(cache_path).read_text(encoding="utf-8"))
+        if len(cached["frames"]) == len(drive):
+            return cached["frames"]
+    if detector is None:
+        raise ValueError("Сохранённых детекций для заезда нет, а детектор не задан")
+    frames = detector.detect_many([str(p) for p in drive.image_paths], batch=batch, progress=progress)
+    if cache_path is not None:
+        cache_path = Path(cache_path)
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(json.dumps({"drive": drive.name, "frames": frames}), encoding="utf-8")
+    return frames
+
+
+def detections_mask(shape, detections, margin=8, min_score=0.25):
+    """маска кадра для одометрии: 0 внутри рамок объектов, 255 - остальное. Рамки расширяются на margin пикселей: края объектов дают ненадёжные точки"""
+    height, width = shape[:2]
+    # сначала весь кадр разрешён
+    mask = np.full((height, width), 255, dtype=np.uint8)
+    for box, score in zip(detections["boxes"], detections["scores"]):
+        if score < min_score:
+            continue
+        x1, y1, x2, y2 = box
+        x1, y1 = max(int(x1) - margin, 0), max(int(y1) - margin, 0)
+        x2, y2 = min(int(np.ceil(x2)) + margin, width), min(int(np.ceil(y2)) + margin, height)
+        # область рамки (с запасом) запрещается
+        mask[y1:y2, x1:x2] = 0
+    return mask
