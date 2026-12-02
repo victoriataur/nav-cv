@@ -2,6 +2,10 @@
 
 import numpy as np
 
+from navcore.gps import GpsMonitor
+
+
+# расширенный фильтр Калмана (EKF): объединение визуальной одометрии и GPS
 
 H_POSITION = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
 
@@ -23,12 +27,12 @@ class EkfConfig:
         init_sigma_xy_m=1.0,
         init_sigma_theta_deg=3.0,
     ):
-        self.k_forward = k_forward            # ошибка шага вдоль движения, доля от шага
-        self.k_lateral = k_lateral               # ошибка шага поперёк движения, доля от шага
-        self.sigma_step_m = sigma_step_m          # постоянная составляющая ошибки шага, м
+        self.k_forward = k_forward                    # ошибка шага вдоль движения, доля от шага
+        self.k_lateral = k_lateral                    # ошибка шага поперёк движения, доля от шага
+        self.sigma_step_m = sigma_step_m              # постоянная составляющая ошибки шага, м
         self.sigma_theta_deg = sigma_theta_deg        # ошибка поворота за шаг, градусы
         self.init_sigma_xy_m = init_sigma_xy_m        # начальная неопределённость положения, м
-        self.init_sigma_theta_deg = init_sigma_theta_deg     # начальная неопределённость курса, градусы
+        self.init_sigma_theta_deg = init_sigma_theta_deg  # начальная неопределённость курса, градусы
 
     @staticmethod
     def from_dict(values):
@@ -65,9 +69,9 @@ class PoseEKF:
         c, s = np.cos(theta), np.sin(theta)
         # шаг вперёд и влево переводится в сдвиг на восток и на север
         self.state = np.array([x + c * dx - s * dy, y + s * dx + c * dy, wrap_angle(theta + dtheta)])
-        # F - как ошибка состояния переходит на следующий шаг (производные модели)
+        # F — как ошибка состояния переходит на следующий шаг (производные модели)
         F = np.array([[1.0, 0.0, -s * dx - c * dy], [0.0, 1.0, c * dx - s * dy], [0.0, 0.0, 1.0]])
-        # G -  поворот ошибки одометрии из системы автомобиля в мир
+        # G — поворот ошибки одометрии из системы автомобиля в мир
         G = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
         # ошибка одометрии растёт с длиной шага
         step = float(np.hypot(dx, dy))
@@ -110,3 +114,138 @@ class PoseEKF:
         """увеличивает неопределённость положения (перед принудительным захватом GPS)"""
         self.P[0, 0] += sigma**2
         self.P[1, 1] += sigma**2
+
+
+# оценка положения автомобиля тремя способами и их сравнение
+
+METHODS = {"gps_only": "только GPS", "vo_only": "только одометрия", "fusion": "фьюжн (EKF)"}
+
+
+def relative_motion_2d(poses):
+    """перемещения между соседними позами в системе автомобиля. poses - (N, 4, 4) T_world_imu, возвращает (N-1, 3): dx (вперёд), dy (влево), dtheta (поворот вокруг вертикали), то есть вход шага прогноза EKF"""
+    # перемещение между соседними позами: обратная прошлая поза, умноженная на текущую
+    relative = np.linalg.inv(poses[:-1]) @ poses[1:]
+    # поворот вокруг вертикали из матрицы поворота
+    dtheta = np.arctan2(relative[:, 1, 0], relative[:, 0, 0])
+    return np.stack([relative[:, 0, 3], relative[:, 1, 3], dtheta], axis=1)
+
+
+def integrate_motion(start_xy, start_theta, motion):
+    """счисление пути: накопление перемещений от начальной точки, возвращает (N, 3)"""
+    states = np.zeros((len(motion) + 1, 3))
+    states[0] = [start_xy[0], start_xy[1], start_theta]
+    for k, (dx, dy, dtheta) in enumerate(motion):
+        x, y, theta = states[k]
+        c, s = np.cos(theta), np.sin(theta)
+        states[k + 1] = [x + c * dx - s * dy, y + s * dx + c * dy, wrap_angle(theta + dtheta)]
+    return states
+
+
+def gps_only_track(gps, timestamps, window_s=3.0, max_extrapolation_s=2.0):
+    """положение только по GPS. Возвращает (N, 2). Между измерениями положение экстраполируется по скорости, найденной из самих измерений (прямая по методу наименьших квадратов за последние window_s секунд). Экстраполяция длится не дольше max_extrapolation_s: после этого положение «замирает», как в навигаторе без других датчиков"""
+    n = len(timestamps)
+    track = np.zeros((n, 2))
+    times = []
+    points = []
+    anchor = gps.xy[int(np.argmax(gps.valid))]
+    anchor_time = timestamps[0]
+    velocity = np.zeros(2)
+    for k in range(n):
+        now = timestamps[k]
+        # пришло измерение - пересчитываем скорость по последним измерениям
+        if gps.valid[k]:
+            times.append(now)
+            points.append(gps.xy[k])
+            recent = [i for i, t in enumerate(times) if now - t <= window_s]
+            if len(recent) >= 2:
+                t = np.array([times[i] for i in recent]) - now
+                # скорость - наклон прямой, проведённой через последние измерения
+                velocity = np.polyfit(t, np.array([points[i] for i in recent]), 1)[0]
+            else:
+                velocity = np.zeros(2)
+            anchor, anchor_time = gps.xy[k], now
+        # между измерениями положение продлевается по скорости, но не дольше предела
+        track[k] = anchor + velocity * min(now - anchor_time, max_extrapolation_s)
+    return track
+
+
+class FusionResult:
+    """результат работы фильтра на заезде"""
+
+    def __init__(self, states, sigma, decisions, status, counts):
+        self.states = states  # (N, 3): x, y, курс
+        self.sigma = sigma  # (N,): оценка неопределённости положения, м
+        self.decisions = decisions                   # решение монитора по каждому кадру
+        self.status = status                         # состояние сигнала по каждому кадру
+        self.counts = counts                         # сколько раз принято каждое решение
+
+
+def run_fusion(motion, gps, timestamps, start_theta, ekf_config=None, monitor_config=None):
+    """EKF по всему заезду: прогноз по одометрии, коррекция по проверенному GPS"""
+    n = len(timestamps)
+    first = int(np.argmax(gps.valid))
+    # фильтр стартует из первого измерения GPS
+    ekf = PoseEKF(gps.xy[first, 0], gps.xy[first, 1], start_theta, ekf_config)
+    monitor = GpsMonitor(monitor_config)
+
+    states = np.zeros((n, 3))
+    sigma = np.zeros(n)
+    decisions, status = [], []
+    for k in range(n):
+        if k > 0:
+            # прогноз по одометрии
+            ekf.predict(*motion[k - 1])
+        d2 = 0.0
+        if gps.valid[k]:
+            # насколько измерение согласуется с прогнозом
+            _, _, d2 = ekf.innovation(gps.xy[k], gps.reported_sigma[k])
+        # монитор решает, использовать ли измерение
+        decision = monitor.decide(timestamps[k], bool(gps.valid[k]), gps.reported_sigma[k], d2)
+        # принудительное принятие: сначала увеличиваем неопределённость положения
+        if decision == "forced":
+            ekf.inflate_position(np.sqrt(d2) * gps.reported_sigma[k])
+        # коррекция по GPS
+        if decision in ("accepted", "forced"):
+            ekf.update(gps.xy[k], gps.reported_sigma[k])
+        states[k], sigma[k] = ekf.state, ekf.position_sigma
+        decisions.append(decision)
+        status.append(monitor.status(timestamps[k]))
+    return FusionResult(states, sigma, decisions, status, dict(monitor.counts))
+
+
+def error_summary(errors, timestamps, scenario):
+    """ошибка положения: по всему заезду и на интервалах сбоя"""
+    summary = {"rmse_m": round(float(np.sqrt(np.mean(errors**2))), 2), "max_m": round(float(errors.max()), 2)}
+    intervals = scenario.intervals()
+    if intervals:
+        start, end = min(i[0] for i in intervals), max(i[1] for i in intervals)
+        # отдельно считаем ошибку на интервале сбоя
+        inside = (timestamps >= start) & (timestamps < end)
+        summary["fault_rmse_m"] = round(float(np.sqrt(np.mean(errors[inside] ** 2))), 2)
+        summary["fault_max_m"] = round(float(errors[inside].max()), 2)
+        summary["fault_end_m"] = round(float(errors[inside][-1]), 2)
+    return summary
+
+
+def compare_methods(
+    reference_xy, timestamps, motion, gps, start_theta, scenario, ekf_config=None, monitor_config=None
+):
+    """три способа на одном сценарии. Возвращает траектории, ошибки и сводки"""
+    first = int(np.argmax(gps.valid))
+    # три способа получают одни и те же измерения и одну и ту же одометрию
+    fusion = run_fusion(motion, gps, timestamps, start_theta, ekf_config, monitor_config)
+    tracks = {
+        "gps_only": gps_only_track(gps, timestamps),
+        "vo_only": integrate_motion(gps.xy[first], start_theta, motion)[:, :2],
+        "fusion": fusion.states[:, :2],
+    }
+    # ошибка каждого способа: расстояние до эталона в каждом кадре
+    errors = {name: np.linalg.norm(track - reference_xy, axis=1) for name, track in tracks.items()}
+    return {
+        "scenario": scenario.name,
+        "title": scenario.title,
+        "tracks": tracks,
+        "errors": errors,
+        "summary": {name: error_summary(err, timestamps, scenario) for name, err in errors.items()},
+        "fusion": fusion,
+    }
