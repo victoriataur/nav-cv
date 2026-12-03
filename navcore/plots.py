@@ -4,6 +4,7 @@ from pathlib import Path
 
 import cv2
 import matplotlib
+import numpy as np
 
 
 # графики траекторий, скорости и ошибки положения
@@ -171,3 +172,77 @@ def draw_detections(image, detections, min_score=0.25):
             cv2.LINE_AA,
         )
     return canvas
+
+
+# кадр итогового видео: камера с объектами и траектория
+
+PANEL = 360  # высота нижних панелей, пикселей
+GPS_COLORS = {"GOOD": (60, 180, 75), "DEGRADED": (0, 165, 255), "LOST": (0, 0, 230)}  # BGR
+GPS_TEXT = {"GOOD": "GPS: OK", "DEGRADED": "GPS: DEGRADED", "LOST": "GPS: LOST"}
+
+
+def draw_camera(image, objects, record):
+    """кадр камеры: рамки с номерами треков и строка состояния"""
+    canvas = image.copy()
+    # рамки треков с номером и классом
+    for obj in objects:
+        x1, y1, x2, y2 = (int(v) for v in obj["box"])
+        color = COLORS.get(obj["label"], (255, 255, 255))[::-1]
+        cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 2)
+        text = f"#{obj['id']} {obj['label']}"
+        cv2.putText(canvas, text, (x1, max(y1 - 5, 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+    # строка состояния сверху
+    cv2.rectangle(canvas, (0, 0), (canvas.shape[1], 26), (30, 30, 30), -1)
+    cv2.putText(
+        canvas, GPS_TEXT[record["gps"]], (8, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.6, GPS_COLORS[record["gps"]], 2
+    )
+    # строка состояния сверху: время, ошибка, неопределённость, объекты
+    status = (
+        f"t={record['time']:.1f}s  error={record['error_m']:.1f}m  "
+        f"sigma={record['sigma_m']:.1f}m  objects={record['objects']}"
+    )
+    cv2.putText(canvas, status, (190, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
+    return canvas
+
+
+def draw_trajectory(reference_xy, estimated_xy, gps_xy, size):
+    """вид сверху: эталон (серый), оценка положения (красная), измерения GPS (синие точки)"""
+    canvas = np.full((size[1], size[0], 3), 255, np.uint8)
+    # масштаб: весь маршрут помещается в панель
+    low, high = reference_xy.min(axis=0) - 15, reference_xy.max(axis=0) + 15
+    scale = min(size[0] / (high[0] - low[0]), size[1] / (high[1] - low[1]))
+
+    def to_pixels(points):
+        x = (points[:, 0] - low[0]) * scale
+        y = size[1] - (points[:, 1] - low[1]) * scale
+        return np.stack([x, y], axis=1).astype(np.int32)
+
+    cv2.polylines(canvas, [to_pixels(reference_xy)], False, (170, 170, 170), 3)
+    # измерения GPS - синие точки
+    for point in to_pixels(gps_xy[~np.isnan(gps_xy[:, 0])]):
+        cv2.circle(canvas, tuple(int(v) for v in point), 2, (200, 120, 0), -1)
+    # оценка положения - красная линия
+    if len(estimated_xy) > 1:
+        cv2.polylines(canvas, [to_pixels(estimated_xy)], False, (0, 0, 220), 2)
+    cv2.circle(canvas, tuple(int(v) for v in to_pixels(estimated_xy[-1:])[0]), 5, (0, 0, 220), -1)
+    cv2.putText(
+        canvas,
+        "reference (gray), estimate (red), GPS (blue)",
+        (8, 18),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.5,
+        (0, 0, 0),
+        1,
+    )
+    return canvas
+
+
+def draw_frame(image, objects, record, reference_xy, estimated_xy, gps_xy):
+    """собирает кадр видео: сверху камера, снизу траектория"""
+    camera = draw_camera(image, objects, record)
+    # видеокодек требует чётные размеры кадра
+    width = camera.shape[1] - camera.shape[1] % 2
+    camera = camera[:, :width]
+    bottom = draw_trajectory(reference_xy, estimated_xy, gps_xy, (width, PANEL))
+    frame = np.vstack([camera, bottom])
+    return frame[: frame.shape[0] - frame.shape[0] % 2]
