@@ -5,15 +5,17 @@ import json
 import time
 from pathlib import Path
 
+import cv2
 import matplotlib.pyplot as plt
 import numpy as np
 
 from navcore.config import load_config
+from navcore.detection import detect_drive, detections_mask, Detector
 from navcore.fusion import run_gps_experiment
 from navcore.kitti import build_dataset_archive, ensure_drive, KittiRawDrive
 from navcore.metrics import position_errors, trajectory_report
 from navcore.odometry import visual_odometry, VOConfig
-from navcore.plots import plot_position_errors, plot_speed, plot_trajectories
+from navcore.plots import draw_detections, plot_position_errors, plot_speed, plot_trajectories
 
 # четыре варианта одометрии: способ поиска точек + способ оценки движения
 VO_VARIANTS = [("klt", "own"), ("klt", "opencv"), ("orb", "own"), ("orb", "opencv")]
@@ -164,6 +166,70 @@ def run_gps_denied(config, drive_id, download=True):
                               out_dir=out_dir, label=f"заезд {drive_id}")
 
 
+# детектор в одометрии
+
+def drive_detections(config, drive, drive_id, weights, class_map=None):
+    """детекции на всех кадрах заезда (сохранённые берутся из файла)"""
+    det = config["detection"]
+    cache = Path(config["results_dir"]) / "detections" / f"{drive_id}.json"
+    if cache.exists():
+        return detect_drive(drive, None, cache)
+    # веса должны существовать 
+    if not Path(weights).exists() and "/" in str(weights):
+        raise FileNotFoundError(f"Не найдены веса детектора: {weights}. Сначала обучите детектор.")
+    detector = Detector(weights, conf=det["conf"], imgsz=det["imgsz"], class_map=class_map)
+    return detect_drive(drive, detector, cache)
+
+
+def run_vo_masking(config, drive_id, weights=None, class_map=None, download=True, max_frames=None):
+    """одометрия без маски и с маской объектов"""
+    drive = load_drive(config, drive_id, download)
+    det = config["detection"]
+    results = Path(config["results_dir"])
+    weights = weights or det["weights"]
+
+    # детекции на всех кадрах заезда
+    frames = drive_detections(config, drive, drive_id, weights, class_map)
+
+    # какая доля кадра закрыта маской и сколько объектов на кадре
+    shape = drive.load_gray(0).shape
+    n = len(drive) if max_frames is None else min(max_frames, len(drive))
+    shares = []
+    for i in range(0, n, 10):
+        mask = detections_mask(shape, frames[i], det["mask_margin_px"])
+        shares.append(np.mean(mask == 0))
+    masked_share = float(np.mean(shares))
+    objects_per_frame = float(np.mean([len(frames[i]["boxes"]) for i in range(n)]))
+
+    # три кадра с рамками для отчёта
+    for index in (n // 4, n // 2, 3 * n // 4):
+        picture = draw_detections(drive.load_image(index), frames[index])
+        cv2.imwrite(str(results / "detections" / f"{drive_id}_frame{index:04d}.jpg"), picture)
+
+    # одометрия два раза: без маски и с маской
+    def make_mask(i):
+        return detections_mask(shape, frames[i], det["mask_margin_px"])
+
+    vo_config = VOConfig.from_dict(config["vo"])
+    reference = drive.poses_imu[:n]
+    reports = {}
+    for name, masks in (("без маски", None), ("с маской", make_mask)):
+        result = visual_odometry(drive, vo_config, end=max_frames, masks=masks)
+        report = trajectory_report(result.poses_imu, reference)
+        report["step_status"] = result.status_counts()
+        report["mean_inliers"] = round(float(np.mean([s["inliers"] for s in result.steps])), 1)
+        reports[name] = report
+        if masks is not None:
+            out_dir = results / "vo_masked" / drive_id
+            out_dir.mkdir(parents=True, exist_ok=True)
+            np.save(out_dir / "poses_imu.npy", result.poses_imu)
+
+    summary = {"drive": drive_id, "weights": str(weights), "masked_image_share": round(masked_share, 4),
+               "objects_per_frame": round(objects_per_frame, 2), "variants": reports}
+    save_json(results / "vo_masked" / drive_id / "comparison.json", summary)
+    return summary
+
+
 # командная строка
 
 def print_gps_table(rows):
@@ -182,7 +248,7 @@ def make_parser():
     commands = parser.add_subparsers(dest="command", required=True)
 
     # у всех команд, кроме dataset, есть номер заезда
-    for name in ("reference", "vo", "vo-compare", "gps"):
+    for name in ("reference", "vo", "vo-compare", "gps", "vo-mask"):
         command = commands.add_parser(name)
         command.add_argument("--drive", default="0016", help="номер заезда, например 0016")
         command.add_argument("--no-download", action="store_true", help="не скачивать данные")
@@ -191,6 +257,8 @@ def make_parser():
         if name == "vo":
             command.add_argument("--frontend", choices=["klt", "orb"], default=None)
             command.add_argument("--estimator", choices=["own", "opencv"], default=None)
+        if name == "vo-mask":
+            command.add_argument("--weights", default=None, help="файл весов детектора")
 
     dataset = commands.add_parser("dataset")
     dataset.add_argument("--out", default="dataset_kitti_nav.zip", help="куда сохранить архив")
@@ -212,6 +280,8 @@ def main():
     elif args.command == "gps":
         print_gps_table(run_gps_denied(config, args.drive, download))
         result = None
+    elif args.command == "vo-mask":
+        result = run_vo_masking(config, args.drive, args.weights, download=download)
     else:  # dataset
         data = config["data"]
         for drive_id in data["drives"]:
