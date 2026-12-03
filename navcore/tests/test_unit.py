@@ -16,6 +16,7 @@ from navcore.odometry import (
     estimate_rotation_ransac,
     recover_relative_pose,
 )
+from navcore.tracker import Tracker
 
 # данные и настройки
 
@@ -139,5 +140,25 @@ def test_false_positive_and_miss():
     preds = [_pred([[0, 0, 10, 10], [100, 100, 110, 110]], [0.9, 0.8])]
     result = evaluate_class(truth, preds, "Car")
     assert result["ap"] == pytest.approx(0.5)
-    assert (result["precision"], result["recall"]) == (1.0, 0.5)       # рабочая точка: порог 0.9
+    assert (result["precision"], result["recall"]) == (1.0, 0.5)   # рабочая точка: порог 0.9
     assert (result["n_gt"], result["n_pred"]) == (2, 2)
+
+
+# трекер
+
+def frame(boxes, scores=None, labels=None):
+    return {"boxes": boxes, "scores": scores or [0.9] * len(boxes), "labels": labels or ["Car"] * len(boxes)}
+
+
+def test_tracker_keeps_ids_of_two_objects():
+    tracker = Tracker()
+    ids = []
+    for step in range(10):
+        a = [100 + 6 * step, 100, 160 + 6 * step, 150]       # едет вправо
+        b = [500 - 6 * step, 100, 560 - 6 * step, 150]       # едет влево
+        tracks = tracker.update(frame([a, b]))
+        ids.append(sorted((t.id, round(t.box()[0])) for t in tracks))
+    assert ids[0] == []                                      # трек подтверждается со второго кадра
+    assert [i for i, _ in ids[-1]] == [1, 2]
+    assert ids[-1][0][1] > ids[1][0][1]                      # объект 1 сместился вправо
+    assert tracker.next_id == 3                              # новых треков не появилось
