@@ -12,9 +12,11 @@ import numpy as np
 from navcore.config import load_config
 from navcore.detection import detect_drive, detections_mask, Detector
 from navcore.fusion import run_gps_experiment
+from navcore.gps import standard_scenarios
 from navcore.kitti import build_dataset_archive, ensure_drive, KittiRawDrive
 from navcore.metrics import position_errors, trajectory_report
 from navcore.odometry import visual_odometry, VOConfig
+from navcore.pipeline import run_pipeline
 from navcore.plots import draw_detections, plot_position_errors, plot_speed, plot_trajectories
 
 # четыре варианта одометрии: способ поиска точек + способ оценки движения
@@ -35,6 +37,14 @@ def save_json(path, payload):
     """сохраняет словарь в файл JSON"""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def find_scenario(drive, name):
+    """сценарий сбоя GPS по названию"""
+    for scenario in standard_scenarios(float(drive.timestamps[-1])):
+        if scenario.name == name:
+            return scenario
+    raise ValueError(f"Сценарий {name!r} не подходит для этого заезда")
 
 
 # данные
@@ -230,6 +240,27 @@ def run_vo_masking(config, drive_id, weights=None, class_map=None, download=True
     return summary
 
 
+# единый конвейер
+
+def run_full_pipeline(config, drive_id, scenario_name="outage_30", weights=None, download=True,
+                      max_frames=None, video=True):
+    """единый конвейер на заезде: от кадра камеры до оценки положения"""
+    drive = load_drive(config, drive_id, download)
+    det = config["detection"]
+
+    # детекции: из сохранённого файла или запуском детектора
+    cache = Path(config["results_dir"]) / "detections" / f"{drive_id}.json"
+    detector = None
+    if not cache.exists():
+        detector = Detector(weights or det["weights"], conf=det["conf"], imgsz=det["imgsz"])
+    detections = detect_drive(drive, detector, cache)
+
+    # конвейер с выбранным сценарием сбоя GPS
+    scenario = find_scenario(drive, scenario_name)
+    out_dir = Path(config["results_dir"]) / "pipeline" / f"{drive_id}_{scenario_name}"
+    return run_pipeline(drive, detections, config, scenario, out_dir, max_frames, video)
+
+
 # командная строка
 
 def print_gps_table(rows):
@@ -248,17 +279,20 @@ def make_parser():
     commands = parser.add_subparsers(dest="command", required=True)
 
     # у всех команд, кроме dataset, есть номер заезда
-    for name in ("reference", "vo", "vo-compare", "gps", "vo-mask"):
+    for name in ("reference", "vo", "vo-compare", "gps", "vo-mask", "run"):
         command = commands.add_parser(name)
         command.add_argument("--drive", default="0016", help="номер заезда, например 0016")
         command.add_argument("--no-download", action="store_true", help="не скачивать данные")
-        if name in ("vo", "vo-compare"):
+        if name in ("vo", "vo-compare", "run"):
             command.add_argument("--max-frames", type=int, default=None, help="обработать только первые N кадров")
         if name == "vo":
             command.add_argument("--frontend", choices=["klt", "orb"], default=None)
             command.add_argument("--estimator", choices=["own", "opencv"], default=None)
         if name == "vo-mask":
             command.add_argument("--weights", default=None, help="файл весов детектора")
+        if name == "run":
+            command.add_argument("--scenario", default="outage_30", help="сценарий сбоя GPS")
+            command.add_argument("--no-video", action="store_true", help="не записывать видео")
 
     dataset = commands.add_parser("dataset")
     dataset.add_argument("--out", default="dataset_kitti_nav.zip", help="куда сохранить архив")
@@ -282,6 +316,9 @@ def main():
         result = None
     elif args.command == "vo-mask":
         result = run_vo_masking(config, args.drive, args.weights, download=download)
+    elif args.command == "run":
+        result = run_full_pipeline(config, args.drive, args.scenario, download=download,
+                                   max_frames=args.max_frames, video=not args.no_video)
     else:  # dataset
         data = config["data"]
         for drive_id in data["drives"]:
