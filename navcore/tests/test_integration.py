@@ -1,13 +1,18 @@
 """интеграционные тесты: модули работают вместе. Одометрия проверяется на синтетическом заезде с известным ответом, фильтр Калмана - на траектории с дрейфом одометрии и сбоями GPS, конвейер - на маленьком заезде"""
+import json
 
 import numpy as np
 import pytest
 
+from navcore.config import load_config
 from navcore.fusion import compare_methods, integrate_motion, relative_motion_2d
 from navcore.gps import GpsFault, GpsScenario, simulate_gps
-from navcore.kitti import Calibration, rotation_from_rpy
+from navcore.kitti import Calibration, KittiRawDrive, rotation_from_rpy
 from navcore.metrics import trajectory_report
 from navcore.odometry import visual_odometry, VOConfig
+from navcore.pipeline import run_pipeline
+from tests.conftest import DATE, DRIVE
+from tests.conftest import N_FRAMES as DRIVE_FRAMES
 
 # одометрия на синтетическом заезде
 
@@ -148,3 +153,28 @@ def test_monitor_rejects_jumps():
     assert fusion.counts["outlier"] <= 6                               # ложных отказов почти нет
     assert summary["fusion"]["fault_max_m"] < 3.0
     assert summary["gps_only"]["fault_max_m"] > 15.0
+
+
+# единый конвейер
+
+def test_pipeline_runs_on_drive(fake_kitti_root, tmp_path):
+    """конвейер проходит заезд целиком и сохраняет видео, журнал и сводку"""
+    drive = KittiRawDrive(fake_kitti_root, DATE, DRIVE, camera=2)
+    config = load_config()
+    box = {"boxes": [[40.0, 15.0, 60.0, 30.0]], "scores": [0.9], "labels": ["Car"]}
+    detections = [box] * DRIVE_FRAMES
+    scenario = GpsScenario("outage", "Отключение", [GpsFault("outage", 1.0, 3.0)])
+
+    out = tmp_path / "pipeline"
+    summary = run_pipeline(drive, detections, config, scenario, out_dir=out)
+    assert summary["frames"] == DRIVE_FRAMES
+    assert summary["gps_lost_frames"] > 0
+    assert summary["tracks_total"] == 1
+    assert set(summary["ms_per_frame"]) == {"vo", "fusion", "tracking"}
+    assert (out / "pipeline.mp4").stat().st_size > 0
+
+    records = json.loads((out / "frames.json").read_text())
+    assert len(records) == DRIVE_FRAMES
+    assert {"LOST", "GOOD"} <= {r["gps"] for r in records}
+    assert all(np.isfinite([r["x"], r["y"], r["error_m"]]).all() for r in records)
+    assert json.loads((out / "summary.json").read_text())["scenario"] == "Отключение"
