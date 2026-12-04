@@ -261,6 +261,37 @@ def run_full_pipeline(config, drive_id, scenario_name="outage_30", weights=None,
     return run_pipeline(drive, detections, config, scenario, out_dir, max_frames, video)
 
 
+# оптимизация: до и после
+
+def run_optimization(config, drive_id, download=True):
+    """одометрия до и после оптимизации"""
+    drive = load_drive(config, drive_id, download)
+    out_dir = Path(config["results_dir"]) / "optimization"
+
+    # одометрия без отдельной оценки поворота на малой скорости и с ней
+    odometry = []
+    trajectories = {"эталон (OXTS)": drive.positions}
+    for title, enabled in (("до оптимизации", False), ("после оптимизации", True)):
+        vo_config = VOConfig.from_dict(config["vo"])
+        vo_config.use_rotation_only = enabled
+        result = visual_odometry(drive, vo_config)
+        trajectories[title] = result.positions
+        report = trajectory_report(result.poses_imu, drive.poses_imu)
+        odometry.append({"variant": title, "ate_rmse_m": report["ate_rmse_m"],
+                         "rpe_rot_rmse_deg": report["rpe_rot_rmse_deg"],
+                         "final_error_m": report["final_error_m"],
+                         "step_status": result.status_counts()})
+
+    # график «до и после»
+    plot_trajectories(trajectories, title=f"Оптимизация одометрии, заезд {drive_id}",
+                      save_path=out_dir / f"{drive_id}_odometry.png")
+    plt.close("all")
+
+    summary = {"drive": drive_id, "odometry": odometry}
+    save_json(out_dir / f"{drive_id}.json", summary)
+    return summary
+
+
 # командная строка
 
 def print_gps_table(rows):
@@ -279,7 +310,7 @@ def make_parser():
     commands = parser.add_subparsers(dest="command", required=True)
 
     # у всех команд, кроме dataset, есть номер заезда
-    for name in ("reference", "vo", "vo-compare", "gps", "vo-mask", "run"):
+    for name in ("reference", "vo", "vo-compare", "gps", "vo-mask", "run", "optimize"):
         command = commands.add_parser(name)
         command.add_argument("--drive", default="0016", help="номер заезда, например 0016")
         command.add_argument("--no-download", action="store_true", help="не скачивать данные")
@@ -319,6 +350,8 @@ def main():
     elif args.command == "run":
         result = run_full_pipeline(config, args.drive, args.scenario, download=download,
                                    max_frames=args.max_frames, video=not args.no_video)
+    elif args.command == "optimize":
+        result = run_optimization(config, args.drive, download)
     else:  # dataset
         data = config["data"]
         for drive_id in data["drives"]:
