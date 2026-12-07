@@ -73,7 +73,7 @@ def run_reference(config, drive_id, download=True):
 
 def run_vo_experiment(config, drive_id, frontend=None, estimator=None, max_frames=None,
                       download=True, drive=None):
-    """одометрия на заезде: траектория, ошибка и метрики"""
+    """одометрия на заезде"""
     drive = drive or load_drive(config, drive_id, download)
 
     # настройки одометрии
@@ -325,17 +325,53 @@ def make_parser():
             command.add_argument("--scenario", default="outage_30", help="сценарий сбоя GPS")
             command.add_argument("--no-video", action="store_true", help="не записывать видео")
 
+    web = commands.add_parser("web")
+    web.add_argument("--port", type=int, default=8000, help="порт веб-приложения")
+
     dataset = commands.add_parser("dataset")
     dataset.add_argument("--out", default="dataset_kitti_nav.zip", help="куда сохранить архив")
     return parser
 
 
+def run_web(port=8000):
+    """запуск веб-приложения"""
+    import os
+    import sys
+    import webbrowser
+
+    # Django-приложение лежит в папке webapp/
+    webapp_dir = Path(__file__).resolve().parent / "webapp"
+    sys.path.insert(0, str(webapp_dir))
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "webapp.settings")
+    import django
+    from django.core.management import call_command
+
+    django.setup()
+    # база данных PostgreSQL и обученная модель из weights/
+    call_command("create_db")
+    call_command("migrate", verbosity=0)
+    call_command("prepare_demo")
+    # открываем браузер и запускаем сервер
+    print(f"Приложение: http://127.0.0.1:{port}/")
+    webbrowser.open(f"http://127.0.0.1:{port}/")
+    call_command("runserver", f"127.0.0.1:{port}", use_reloader=False)
+
+
 def main():
+    import sys
+
+    # без параметров запускается приложение для работы с моделью
+    if len(sys.argv) == 1:
+        run_web()
+        return
     args = make_parser().parse_args()
     config = load_config(args.config)
     download = not getattr(args, "no_download", False)
 
     # выбор этапа по названию команды
+    if args.command == "web":
+        run_web(args.port)
+        return
     if args.command == "reference":
         result = run_reference(config, args.drive, download)
     elif args.command == "vo":
