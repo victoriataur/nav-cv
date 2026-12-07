@@ -25,6 +25,8 @@ DEFAULTS = {
         "use_rotation_only": True,
         "min_inliers": 30,
         "seed": 0,
+        "speed_scale_error": 0.0,
+        "speed_noise_mps": 0.0,
     },
     "gps": {"sigma_m": 1.0, "rate_hz": 1.0, "seeds": 5},
     "ekf": {
@@ -35,7 +37,7 @@ DEFAULTS = {
         "init_sigma_xy_m": 1.0,
         "init_sigma_theta_deg": 3.0,
     },
-    "monitor": {"max_reported_sigma_m": 15.0, "gate_chi2": 13.8, "max_rejections": 6, "lost_after_s": 2.5},
+    "monitor": {"max_reported_sigma_m": 15.0, "gate_chi2": 13.8, "max_rejections": 15, "lost_after_s": 2.5},
     "detection": {
         "weights": "weights/model1.pt",
         "base_weights": "yolo11s.pt",
@@ -59,7 +61,7 @@ def load_config(path=None):
     for section in ("data", "vo", "gps", "ekf", "monitor", "detection"):
         config[section] = {**DEFAULTS[section], **(loaded.get(section) or {})}
 
-    # путь к данным переменной окружения
+    # путь к данным можно задать переменной окружения NAV_DATA_ROOT (в Colab)
     data_root = os.environ.get("NAV_DATA_ROOT", config["data"]["root"])
     config["data"]["root"] = str(_absolute(data_root))
     # относительные пути - абсолютные
@@ -70,4 +72,4 @@ def load_config(path=None):
 
 def _absolute(path):
     path = Path(path).expanduser()
-    return path if path.is_absolute() else PROJECT_ROOT / path 
+    return path if path.is_absolute() else PROJECT_ROOT / path

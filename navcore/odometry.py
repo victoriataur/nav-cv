@@ -171,7 +171,7 @@ def normalize_points(points, K):
 
 
 def add_ones(points):
-    """точки (N, 2) -> однородные координаты (N, 3): (x, y) -> (x, y, 1)."""
+    """точки (N, 2) -> однородные координаты (N, 3): (x, y) -> (x, y, 1)"""
     return np.hstack([points, np.ones((len(points), 1))])
 
 
@@ -307,13 +307,13 @@ def recover_relative_pose(E, pts1, pts2, K, inliers):
 
 
 def bearing_vectors(points, K):
-    """пиксели - единичные лучи из камеры к точкам (N, 3)"""
+    """пиксели (N, 2) -> единичные лучи из камеры к точкам (N, 3)"""
     rays = add_ones(normalize_points(points, K))
     return rays / np.linalg.norm(rays, axis=1, keepdims=True)
 
 
 def kabsch_rotation(f1, f2):
-    """метод Кабша: поворот R, который лучше всего переводит лучи f1 в f2. Возвращает матрицу 3x3"""
+    """метод Кабша: поворот R, который лучше всего переводит лучи f1 в f2. f1, f2 — массивы (N, 3). Возвращает матрицу 3x3 такую, что f2 ≈ R @ f1"""
     # матрица связи двух наборов лучей
     H = f1.T @ f2
     u, _, vt = np.linalg.svd(H)
@@ -323,8 +323,7 @@ def kabsch_rotation(f1, f2):
 
 
 def estimate_rotation_ransac(pts1, pts2, K, iterations=200, threshold_px=1.5, seed=0):
-    """поворот камеры между кадрами, когда она почти не сместилась. Поворот ищется методом RANSAC по двум случайным парам лучей.
-    Возвращает (R, маска согласованных пар)"""
+    """поворот камеры между кадрами, когда она почти не сместилась. Если сдвига нет, лучи к одним и тем же точкам связаны только поворотом: f2 = R @ f1. Поворот ищется методом RANSAC по двум случайным парам лучей. Возвращает (R, маска согласованных пар)"""
     n = len(pts1)
     if n < 2:
         return None, np.zeros(n, dtype=bool)
@@ -378,6 +377,8 @@ class VOConfig:
         use_rotation_only=True,
         min_inliers=30,
         seed=0,
+        speed_scale_error=0.0,
+        speed_noise_mps=0.0,
     ):
         self.frontend = frontend  # 'klt' (optical flow) или 'orb'
         self.estimator = estimator  # 'opencv' (5 точек) или 'own' (свой RANSAC)
@@ -390,10 +391,21 @@ class VOConfig:
         self.use_rotation_only = use_rotation_only  # выключается для сравнения «до оптимизации»
         self.min_inliers = min_inliers
         self.seed = seed
+        # ошибка колёсного датчика скорости: доля от скорости и шум, м/с
+        self.speed_scale_error = speed_scale_error
+        self.speed_noise_mps = speed_noise_mps
 
     @staticmethod
     def from_dict(values):
         return VOConfig(**(values or {}))
+
+
+def wheel_speeds(speeds, scale_error=0.0, noise_mps=0.0, seed=0):
+    """имитация колёсного датчика скорости: настоящая скорость с ошибкой масштаба и шумом. В KITTI raw колёсного датчика нет, поэтому за настоящую скорость берётся эталон OXTS, а ошибки датчика добавляются отдельно. Эти ошибки не зависят от GPS: при сбое GPS датчик работает так же, как до сбоя"""
+    rng = np.random.default_rng(seed)
+    measured = np.abs(speeds) * (1.0 + scale_error) + rng.normal(0.0, noise_mps, len(speeds))
+    # скорость не бывает отрицательной
+    return np.clip(measured, 0.0, None)
 
 
 class VOResult:
@@ -455,8 +467,8 @@ class MonoVO:
     def _rotation_only(self, pts1, pts2, step_m, info):
         """шаг при малом сдвиге: поворот по лучам, сдвиг вперёд на step_m"""
         # оптимизация 1
-        # изначально при малом сдвиге камеры поворот брался с прошлого шага, и курс терялся
-        # теперь поворот оценивается отдельно по лучам (метод Кабша с RANSAC).
+        # Было: при малом сдвиге камеры поворот брался с прошлого шага, и курс терялся.
+        # Стало: поворот оценивается отдельно по лучам (метод Кабша с RANSAC).
         if not self.config.use_rotation_only:
             # вариант «до оптимизации» оставлен для сравнения
             info["status"] = "motion_model"
@@ -472,7 +484,7 @@ class MonoVO:
         T = np.eye(4)
         T[:3, :3] = R.T
         T[2, 3] = step_m
-        # R и t описывают переход точек из первого кадра во второй, движение камеры - обратное
+        # R и t описывают переход точек из первого кадра во второй; движение камеры — обратное
         self._last_rotation = R.T
         return T, info
 
@@ -529,9 +541,10 @@ def visual_odometry(drive, config=None, start=0, end=None, masks=None, frontend=
     if end - start < 2:
         raise ValueError("Для одометрии нужно не менее двух кадров")
 
-    # одометрия и длины шагов между кадрами (скорость * время)
+    # одометрия и длины шагов между кадрами (скорость по датчику * время)
     vo = MonoVO(drive.calib.K, config, frontend)
-    step_lengths = np.abs(drive.speeds[start + 1 : end]) * np.diff(drive.timestamps[start:end])
+    speeds = wheel_speeds(drive.speeds, config.speed_scale_error, config.speed_noise_mps, config.seed)
+    step_lengths = speeds[start + 1 : end] * np.diff(drive.timestamps[start:end])
 
     poses_cam = np.tile(np.eye(4), (end - start, 1, 1))
     # начальная поза известна: до потери GPS положение и курс заданы

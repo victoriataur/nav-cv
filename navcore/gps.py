@@ -34,9 +34,9 @@ class GpsMeasurements:
     """измерения GPS по кадрам заезда"""
 
     def __init__(self, xy, valid, reported_sigma):
-        self.xy = xy                # (N, 2), метры; NaN там, где измерения нет
-        self.valid = valid          # (N,), True там, где измерение есть
-        self.reported_sigma = reported_sigma       # (N,), точность по сообщению приёмника, м
+        self.xy = xy  # (N, 2), метры; NaN там, где измерения нет
+        self.valid = valid  # (N,), True там, где измерение есть
+        self.reported_sigma = reported_sigma  # (N,), точность по сообщению приёмника, м
 
 
 def simulate_gps(reference_xy, timestamps, scenario=None, sigma=1.0, rate_hz=1.0, seed=0):
@@ -51,7 +51,7 @@ def simulate_gps(reference_xy, timestamps, scenario=None, sigma=1.0, rate_hz=1.0
     slot = np.floor((timestamps - timestamps[0]) / period + 1e-9).astype(int)
     valid = np.concatenate([[True], slot[1:] != slot[:-1]])
 
-    # шум и заявленная точность для каждого кадра (сначала - без сбоев)
+    # шум и заявленная точность для каждого кадра (сначала — без сбоев)
     noise_sigma = np.full(n, sigma)
     reported = np.full(n, sigma)
     offset = np.zeros((n, 2))
@@ -87,7 +87,7 @@ def standard_scenarios(duration, start=None):
     """набор сценариев сбоев для заезда длительностью duration секунд. Сбой начинается через четверть заезда, но не раньше 10 с, сценарии, которые не помещаются в заезд, пропускаются"""
     if start is None:
         start = max(10.0, round(0.25 * duration))
-    margin = 3.0                   # после сбоя должно остаться время на восстановление
+    margin = 3.0  # после сбоя должно остаться время на восстановление
     scenarios = [GpsScenario("nominal", "GPS исправен")]
 
     def fits(length):
@@ -136,12 +136,12 @@ class MonitorConfig:
     """настройки монитора качества GPS"""
 
     def __init__(
-        self, max_reported_sigma_m=15.0, gate_chi2=CHI2_2DOF_999, max_rejections=6, lost_after_s=2.5
+        self, max_reported_sigma_m=15.0, gate_chi2=CHI2_2DOF_999, max_rejections=15, lost_after_s=2.5
     ):
-        self.max_reported_sigma_m = max_reported_sigma_m                  # измерение хуже этой точности не используется
-        self.gate_chi2 = gate_chi2                                        # порог согласованности с прогнозом
-        self.max_rejections = max_rejections                              # после стольких отказов подряд GPS принимается
-        self.lost_after_s = lost_after_s                                  # без измерений дольше - сигнал потерян
+        self.max_reported_sigma_m = max_reported_sigma_m  # измерение хуже этой точности не используется
+        self.gate_chi2 = gate_chi2  # порог согласованности с прогнозом
+        self.max_rejections = max_rejections  # после стольких отказов подряд GPS принимается
+        self.lost_after_s = lost_after_s  # без измерений дольше — сигнал потерян
 
     @staticmethod
     def from_dict(values):
@@ -162,7 +162,7 @@ class GpsMonitor:
         if not available:
             decision = "missing"
         else:
-            # измерение пришло - запоминаем время
+            # измерение пришло — запоминаем время
             self.last_measurement_time = time
             # приёмник сам сообщает о плохой точности
             if reported_sigma > self.config.max_reported_sigma_m:
@@ -170,7 +170,7 @@ class GpsMonitor:
             # измерение не согласуется с прогнозом фильтра (скачок)
             elif mahalanobis2 > self.config.gate_chi2:
                 self.consecutive_rejections += 1
-                # слишком много отказов подряд, ошибается сам фильтр
+                # слишком много отказов подряд — возможно, ошибается сам фильтр
                 if self.consecutive_rejections >= self.config.max_rejections:
                     decision = "forced"
                 else:
@@ -188,7 +188,7 @@ class GpsMonitor:
     def status(self, time):
         """состояние сигнала в момент time: GOOD, DEGRADED или LOST"""
         limit = self.config.lost_after_s
-        # измерение недавно принято - сигнал в порядке
+        # измерение недавно принято — сигнал в порядке
         if self.last_accept_time is not None and time - self.last_accept_time <= limit:
             return "GOOD"
         # измерения приходят, но отбрасываются

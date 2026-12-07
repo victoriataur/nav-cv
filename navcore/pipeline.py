@@ -7,20 +7,20 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from navcore.fusion import EkfConfig, PoseEKF
+from navcore.fusion import alignment_done, EkfConfig, gps_only_track, heading_after_alignment, PoseEKF
 from navcore.gps import GpsMonitor, MonitorConfig, simulate_gps
-from navcore.odometry import MonoVO, VOConfig
+from navcore.odometry import MonoVO, VOConfig, wheel_speeds
 from navcore.plots import draw_frame
 from navcore.tracker import Tracker
 
 def camera_motion_to_vehicle(T_cam, T_cam_imu):
-    """перемещение камеры между кадрами - перемещение автомобиля (dx, dy, поворот)"""
+    """перемещение камеры между кадрами -> перемещение автомобиля (dx, dy, поворот)"""
     T = np.linalg.inv(T_cam_imu) @ T_cam @ T_cam_imu
     return T[0, 3], T[1, 3], np.arctan2(T[1, 0], T[0, 0])
 
 
 class NavigationSystem:
-    """все модули системы вместе, метод process_frame обрабатывает один кадр"""
+    """все модули системы вместе. Метод process_frame обрабатывает один кадр"""
 
     def __init__(self, drive, config, scenario=None):
         self.drive = drive
@@ -29,13 +29,18 @@ class NavigationSystem:
         # измерения GPS со сбоем по сценарию
         self.gps = simulate_gps(self.reference[:, :2, 3], drive.timestamps, scenario,
                                 sigma=config["gps"]["sigma_m"], rate_hz=config["gps"]["rate_hz"], seed=0)
-        # одометрия
-        self.vo = MonoVO(self.K, VOConfig.from_dict(config["vo"]))
+        # одометрия и скорость по колёсному датчику
+        vo_config = VOConfig.from_dict(config["vo"])
+        self.vo = MonoVO(self.K, vo_config)
+        self.speeds = wheel_speeds(drive.speeds, vo_config.speed_scale_error, vo_config.speed_noise_mps, vo_config.seed)
         self.previous_gray = None
-        # фильтр Калмана стартует из первого измерения GPS и известного курса
-        start_yaw = np.arctan2(self.reference[0, 1, 0], self.reference[0, 0, 0])
-        self.ekf = PoseEKF(self.gps.xy[0, 0], self.gps.xy[0, 1], start_yaw,
-                           EkfConfig.from_dict(config.get("ekf")))
+        # начальная выставка: пока она идёт, положение берётся по GPS, а перемещения запоминаются
+        self.gps_track = gps_only_track(self.gps, drive.timestamps)
+        self.motions = []
+        self.heading = 0.0
+        # фильтр Калмана стартует после выставки
+        self.ekf = None
+        self.ekf_config = EkfConfig.from_dict(config.get("ekf"))
         self.monitor = GpsMonitor(MonitorConfig.from_dict(config.get("monitor")))
         # трекер объектов
         self.tracker = Tracker()
@@ -45,22 +50,42 @@ class NavigationSystem:
     # этапы обработки кадра
 
     def odometry_step(self, k, gray):
-        """1 Перемещение автомобиля с прошлого кадра по камере"""
+        """1. Перемещение автомобиля с прошлого кадра по камере"""
         motion, status = None, "start"
         if k > 0:
             # длина шага по скорости автомобиля
             t = self.drive.timestamps
-            step_m = abs(self.drive.speeds[k]) * (t[k] - t[k - 1])
+            step_m = self.speeds[k] * (t[k] - t[k - 1])
             T_cam, info = self.vo.step(self.previous_gray, gray, step_m)
-            # движение камеры - движение автомобиля
+            # движение камеры -> движение автомобиля
             motion = camera_motion_to_vehicle(T_cam, self.drive.calib.T_cam_imu)
             status = info["status"]
         self.previous_gray = gray
         return motion, status
 
+    def alignment_step(self, k, motion):
+        """начальная выставка: положение по GPS, курс — по направлению движения"""
+        if motion is not None:
+            self.motions.append(motion)
+        motions = np.array(self.motions).reshape(-1, 3)
+        position = self.gps_track[k]
+        # курс по смещению между кадрами (пока автомобиль стоит, курс не меняется)
+        if k > 0 and np.linalg.norm(position - self.gps_track[k - 1]) > 0.05:
+            self.heading = float(np.arctan2(*(position - self.gps_track[k - 1])[::-1]))
+        # конец выставки: курс по совмещению одометрии с GPS, старт фильтра
+        if alignment_done(k, self.drive.timestamps, motions, self.gps):
+            heading = heading_after_alignment(motions, self.gps, k)
+            self.ekf = PoseEKF(position[0], position[1], heading, self.ekf_config)
+        return np.array([position[0], position[1], self.heading])
+
     def fusion_step(self, k, motion):
-        """2 Фильтр Калмана: прогноз по одометрии, коррекция по проверенному GPS"""
+        """2. Фильтр Калмана: прогноз по одометрии, коррекция по проверенному GPS"""
         gps, t = self.gps, self.drive.timestamps[k]
+        # пока идёт выставка — положение по GPS
+        if self.ekf is None:
+            pose = self.alignment_step(k, motion)
+            decision = self.monitor.decide(t, bool(gps.valid[k]), gps.reported_sigma[k], 0.0)
+            return pose, decision
         if motion is not None:
             self.ekf.predict(*motion)
         # насколько измерение GPS согласуется с прогнозом
@@ -74,7 +99,7 @@ class NavigationSystem:
         return self.ekf.state.copy(), decision
 
     def objects_step(self, detections):
-        """3 Трекер: объекты с постоянными номерами между кадрами"""
+        """3. Трекер: объекты с постоянными номерами между кадрами"""
         return [{"id": track.id, "label": track.label, "box": track.box()}
                 for track in self.tracker.update(detections)]
 
@@ -86,7 +111,7 @@ class NavigationSystem:
         return result
 
     def process_frame(self, k, image, detections):
-        """обрабатывает один кадр, возвращает запись журнала и данные для видео"""
+        """обрабатывает один кадр. Возвращает запись журнала и данные для видео"""
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         motion, vo_status = self.timed("vo", self.odometry_step, k, gray)
         pose, decision = self.timed("fusion", self.fusion_step, k, motion)
@@ -97,7 +122,8 @@ class NavigationSystem:
         record = {
             "frame": k, "time": round(float(self.drive.timestamps[k]), 2),
             "x": round(float(pose[0]), 2), "y": round(float(pose[1]), 2),
-            "error_m": round(error, 3), "sigma_m": round(self.ekf.position_sigma, 2),
+            "error_m": round(error, 3),
+            "sigma_m": round(self.ekf.position_sigma if self.ekf else float(self.gps.reported_sigma[k]), 2),
             "gps": self.monitor.status(self.drive.timestamps[k]), "gps_decision": decision,
             "vo": vo_status, "objects": len(objects),
         }
@@ -151,14 +177,14 @@ def make_summary(system, records, scenario, n):
         start = min(f.start for f in scenario.faults)
         end = max(f.end for f in scenario.faults)
         inside = (timestamps >= start) & (timestamps < end)
-        # если заезд обработан не до начала сбоя - показателя нет
+        # если заезд обработан не до начала сбоя — показателя нет
         if inside.any():
             summary["fault_max_error_m"] = round(float(errors[inside].max()), 2)
     return summary
 
 
 def run_pipeline(drive, detections, config, scenario=None, out_dir=None, max_frames=None, video=True):
-    """обрабатывает заезд кадр за кадром и возвращает сводку показателей. detections - детекции по кадрам, scenario - сценарий сбоя GPS (None - GPS исправен), out_dir - папка для видео, журнала по кадрам и сводки"""
+    """обрабатывает заезд кадр за кадром и возвращает сводку показателей. detections — детекции по кадрам; scenario — сценарий сбоя GPS (None — GPS исправен); out_dir — папка для видео, журнала по кадрам и сводки"""
     n = len(drive) if max_frames is None else min(max_frames, len(drive))
     system = NavigationSystem(drive, config, scenario)
     recorder = VideoRecorder(out_dir, n) if video and out_dir is not None else None

@@ -21,7 +21,7 @@ LABELS_ZIP = "data_object_label_2.zip"
 
 # шесть классов детектора
 CLASSES = ["Car", "Van", "Truck", "Pedestrian", "Cyclist", "Tram"]
-# тип объекта в разметке KITTI - класс проекта; None - область «не учитывать»
+# тип объекта в разметке KITTI -> класс проекта; None — область «не учитывать»
 KITTI_TO_CLASS = {
     "Car": "Car",
     "Van": "Van",
@@ -43,14 +43,14 @@ CLASS_TO_GROUP = {
     "Pedestrian": "pedestrian",
     "Cyclist": None,
     "Tram": None,
-}  # None - «не учитывать» при сравнении
+}  # None — «не учитывать» при сравнении
 COCO_TO_GROUP = {"car": "vehicle", "truck": "vehicle", "bus": "vehicle", "person": "pedestrian"}
 
 
 def parse_kitti_label(path):
     """читает файл разметки KITTI: список {'type', 'box': [x1, y1, x2, y2]}"""
     objects = []
-    # одна строка - один объект
+    # одна строка — один объект
     for line in Path(path).read_text().splitlines():
         parts = line.split()
         if len(parts) < 8:
@@ -64,7 +64,7 @@ def to_yolo_lines(objects, width, height):
     """строки разметки YOLO: 'класс cx cy w h' в долях размера кадра"""
     lines = []
     for obj in objects:
-        # тип объекта KITTI - класс проекта, лишние типы пропускаются
+        # тип объекта KITTI -> класс проекта; лишние типы пропускаются
         name = KITTI_TO_CLASS.get(obj["type"])
         if name is None:
             continue
@@ -84,9 +84,9 @@ def to_yolo_lines(objects, width, height):
 
 def split_ids(ids, val_fraction=0.15, seed=0):
     """случайное воспроизводимое разбиение на обучающую и проверочную выборки"""
-    # случайный порядок кадров, seed делает разбиение повторяемым
+    # случайный порядок кадров; seed делает разбиение повторяемым
     order = np.random.default_rng(seed).permutation(len(ids))
-    # первые n_val кадров случайного порядка - проверочная выборка
+    # первые n_val кадров случайного порядка — проверочная выборка
     n_val = int(round(len(ids) * val_fraction))
     val = sorted(ids[i] for i in order[:n_val])
     train = sorted(ids[i] for i in order[n_val:])
@@ -113,7 +113,7 @@ def download_kitti_object(raw_root, verbose=True):
 
 
 def convert_frame(image_id, image_dir, label_dir, out_root, split, jpeg_quality):
-    """один кадр KITTI - JPEG и разметка YOLO, возвращает строки разметки, полную разметку в пикселях"""
+    """один кадр KITTI -> JPEG и разметка YOLO. Возвращает (строки разметки, полную разметку в пикселях)"""
     # чтение кадра и его разметки
     image = cv2.imread(str(image_dir / f"{image_id}.png"), cv2.IMREAD_COLOR)
     if image is None:
@@ -152,7 +152,7 @@ def write_dataset_yaml(out_root):
 def prepare_yolo_dataset(
     raw_root, out_root, val_fraction=0.15, seed=0, jpeg_quality=92, verbose=True
 ):
-    """преобразует KITTI Object в набор данных YOLO, возвращает сводку. raw_root - папка с training/image_2 и training/label_2; out_root - куда записать images/, labels/, dataset.yaml, val_annotations.json"""
+    """преобразует KITTI Object в набор данных YOLO. Возвращает сводку. raw_root — папка с training/image_2 и training/label_2; out_root — куда записать images/, labels/, dataset.yaml, val_annotations.json"""
     raw_root, out_root = Path(raw_root), Path(out_root)
     # папки с кадрами и разметкой
     image_dir, label_dir = raw_root / "training" / "image_2", raw_root / "training" / "label_2"
@@ -245,7 +245,7 @@ def restore_yolo_dataset(archive_path, out_root):
 
 class Detector:
     def __init__(self, weights, conf=0.25, imgsz=960, class_map=None, device=None):
-        """weights - файл весов; class_map - перевод названий классов модели в названия проекта (классы, которых нет в словаре, отбрасываются)"""
+        """weights — файл весов; class_map — перевод названий классов модели в названия проекта (классы, которых нет в словаре, отбрасываются)"""
         from ultralytics import YOLO
 
         self.model = YOLO(str(weights))
@@ -293,7 +293,7 @@ class Detector:
 
 
 def detect_drive(drive, detector, cache_path=None, batch=16, progress=None):
-    """детекции на всех кадрах заезда, результат сохраняется и переиспользуется. Сохранённый файл нужен одометрии (маскирование), трекеру и веб-приложению: нейросеть запускается один раз на заезд"""
+    """детекции на всех кадрах заезда; результат сохраняется и переиспользуется. Сохранённый файл нужен одометрии (маскирование), трекеру и веб-приложению: нейросеть запускается один раз на заезд"""
     # если детекции заезда уже сохранены, нейросеть не запускается
     if cache_path is not None and Path(cache_path).exists():
         cached = json.loads(Path(cache_path).read_text(encoding="utf-8"))
@@ -310,7 +310,7 @@ def detect_drive(drive, detector, cache_path=None, batch=16, progress=None):
 
 
 def detections_mask(shape, detections, margin=8, min_score=0.25):
-    """маска кадра для одометрии: 0 внутри рамок объектов, 255 - остальное. Рамки расширяются на margin пикселей: края объектов дают ненадёжные точки"""
+    """маска кадра для одометрии: 0 внутри рамок объектов, 255 — остальное. Рамки расширяются на margin пикселей: края объектов дают ненадёжные точки"""
     height, width = shape[:2]
     # сначала весь кадр разрешён
     mask = np.full((height, width), 255, dtype=np.uint8)
@@ -332,7 +332,7 @@ def read_training_log(run_dir):
     path = Path(run_dir) / "results.csv"
     if not path.exists():
         return []
-    # журнал обучения - таблица CSV, одна строка на эпоху
+    # журнал обучения — таблица CSV, одна строка на эпоху
     with open(path, newline="") as file:
         return [
             {key.strip(): float(value) for key, value in row.items() if value.strip()}
@@ -362,8 +362,9 @@ def train_detector(
     workers=2,
     seed=0,
     fraction=1.0,
+    lr0=None,
 ):
-    """обучает (или продолжает обучать) детектор, возвращает сводку. runs_dir/name - папка запуска: weights/last.pt (последняя эпоха), weights/best.pt (лучшая по проверочной выборке), results.csv, графики"""
+    """обучает (или продолжает обучать) детектор. Возвращает сводку. runs_dir/name — папка запуска: weights/last.pt (последняя эпоха), weights/best.pt (лучшая по проверочной выборке), results.csv, графики. lr0 — начальная скорость обучения (меньше обычной при дообучении готовой модели)"""
     from ultralytics import YOLO
 
     # папка этого обучения: веса, журнал, графики
@@ -373,14 +374,16 @@ def train_detector(
 
     # три случая: обучение уже закончено, оборвалось или ещё не начиналось
     if last.exists() and is_training_finished(last):
-        # обучение уже завершено в прошлой сессии - повторно не запускаем
+        # обучение уже завершено в прошлой сессии — повторно не запускаем
         status = "already_finished"
     elif last.exists():
-        # сессия оборвалась - продолжаем с последней сохранённой эпохи
+        # сессия оборвалась — продолжаем с последней сохранённой эпохи
         YOLO(str(last)).train(resume=True)
         status = "resumed"
     else:
-        # новое обучение из модели, обученной на COCO
+        # при дообучении: оптимизатор AdamW (как в версии 1) с меньшей скоростью, без разогрева
+        extra = {"optimizer": "AdamW", "lr0": lr0, "warmup_epochs": 0} if lr0 else {}
+        # новое обучение из исходных весов (COCO или прошлая версия модели)
         YOLO(base_weights).train(
             data=str(data_yaml),
             project=str(runs_dir),
@@ -395,6 +398,7 @@ def train_detector(
             seed=seed,
             plots=True,
             fraction=fraction,
+            **extra,
         )
         status = "trained"
     # сводка по итогам
@@ -474,6 +478,16 @@ def evaluate_models(
         "finetuned_by_class": by_class,
         "groups": {"baseline_coco": baseline_groups, "finetuned": finetuned_groups},
     }
+
+
+def calculate_map50(dataset_root, weights, imgsz=960, batch=16, device=None):
+    """mAP@0.5 модели по шести классам — собственным расчётом метрик"""
+    # кадры проверочной выборки и их разметка
+    images, ground_truth = load_val_ground_truth(dataset_root)
+    # детекции с низким порогом для построения кривой Precision-Recall
+    detector = Detector(weights, conf=0.01, imgsz=imgsz, device=device)
+    predictions = detector.detect_many(images, batch=batch)
+    return evaluate_detections(ground_truth, predictions, CLASSES)
 
 
 def register_weights(best_weights, target, info):
