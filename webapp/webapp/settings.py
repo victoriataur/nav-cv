@@ -10,11 +10,12 @@ PROJECT_ROOT = BASE_DIR.parent
 # чтобы приложение могло импортировать navcore
 sys.path.insert(0, str(PROJECT_ROOT))
 
+# режим работы: на своём компьютере — отладка, на хостинге — рабочий режим
 # (на хостинге задаётся переменная окружения NAV_PRODUCTION=1)
 PRODUCTION = os.environ.get("NAV_PRODUCTION") == "1"
 DEBUG = not PRODUCTION
 
-# секретный ключ: на хостинге берётся из переменной окружения, на пк - учебный
+# секретный ключ: на хостинге берётся из переменной окружения, на своём компьютере — учебный
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "local-demo-key-change-for-production")
 ALLOWED_HOSTS = ["*"]
 
@@ -26,15 +27,27 @@ if PRODUCTION:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 INSTALLED_APPS = [
+    "django.contrib.admin",          # панель администратора /admin/
+    "django.contrib.auth",           # пользователи и группы (роли)
     "django.contrib.contenttypes",
+    "django.contrib.sessions",       # вход на сайт запоминается в сессии
+    "django.contrib.messages",
     "django.contrib.staticfiles",
     "nav",
 ]
 
 MIDDLEWARE = [
+    "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "django.contrib.messages.middleware.MessageMiddleware",
 ]
+
+# страница входа и куда попадает пользователь после входа и выхода
+LOGIN_URL = "login"
+LOGIN_REDIRECT_URL = "home"
+LOGOUT_REDIRECT_URL = "home"
 
 ROOT_URLCONF = "webapp.urls"
 
@@ -44,11 +57,13 @@ TEMPLATES = [
         "DIRS": [],
         "APP_DIRS": True,
         "OPTIONS": {"context_processors": ["django.template.context_processors.request",
+                                           "django.contrib.auth.context_processors.auth",
+                                           "django.contrib.messages.context_processors.messages",
                                            "nav.context.system_status"]},
     }
 ]
 
-# база данных PostgreSQL
+# база данных — PostgreSQL; параметры подключения можно задать переменными окружения
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.postgresql",
@@ -65,15 +80,18 @@ LANGUAGE_CODE = "ru"
 TIME_ZONE = "Europe/Moscow"
 USE_TZ = True
 
-STATIC_URL = "static/"
+# оформление панели администратора: собирается командой collectstatic
+STATIC_URL = "/static/"
+STATIC_ROOT = BASE_DIR / "static_files"
 
 # загруженные файлы и результаты
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
 
 # где лежат данные KITTI (заезды) и набор данных детектора
+# (папки можно переопределить переменными окружения)
 NAV_DATA_ROOT = Path(os.environ.get("NAV_DATA_ROOT", PROJECT_ROOT / "data"))
 DETECTOR_DATA_ROOT = Path(os.environ.get("NAV_DETECTOR_DATA", PROJECT_ROOT / "data" / "det_data"))
 
-# размер загружаемого файла не ограничиваем 
+# размер загружаемого файла не ограничиваем (веса модели — десятки мегабайт)
 DATA_UPLOAD_MAX_MEMORY_SIZE = None
