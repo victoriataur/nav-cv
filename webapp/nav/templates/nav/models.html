@@ -1,0 +1,49 @@
+{% extends "nav/base.html" %}
+{% block content %}
+<div class="page-head">
+  <h1>Версии модели</h1>
+  <p>Детектор объектов: загрузка версий из Colab и сравнение по качеству.</p>
+</div>
+
+<div class="card">
+  <h2>Сравнение версий</h2>
+  {% if versions %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Название</th><th>Эпох</th><th>Precision</th><th>Recall</th><th>mAP50</th><th>mAP50-95</th>
+        <th>mAP50 в приложении</th><th>Описание</th><th>Добавлена</th></tr></thead>
+    <tbody>
+    {% for v in versions %}
+    <tr {% if v.id == best %}class="best"{% endif %}>
+      <td><b>{{ v.name }}</b>{% if v.id == best %} <span class="badge done">лучшая</span>{% endif %}</td>
+      <td class="num">{{ v.epochs|default:"—" }}</td>
+      <td class="num">{{ v.precision|floatformat:3|default:"—" }}</td>
+      <td class="num">{{ v.recall|floatformat:3|default:"—" }}</td>
+      <td class="num">{{ v.map50|floatformat:3|default:"—" }}</td>
+      <td class="num">{{ v.map50_95|floatformat:3|default:"—" }}</td>
+      <td class="num">{% if v.app_map50 is not None %}{{ v.app_map50|floatformat:3 }} <span class="note">({{ v.eval_images }} кадров)</span>{% else %}—{% endif %}</td>
+      <td>{{ v.description }}</td><td>{{ v.created|date:"d.m.Y H:i" }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}<p class="empty">Версий пока нет. Загрузите файл весов, обученный в Colab.</p>{% endif %}
+  <div style="margin-top: 16px; display: flex; gap: 10px; flex-wrap: wrap">
+    <a class="btn ghost" href="{% url 'new_experiment' 'evaluate' %}">Оценить версию</a>
+    <a class="btn ghost" href="{% url 'new_experiment' 'train' %}">Обучить новую версию</a>
+  </div>
+</div>
+
+<div class="card form-grid">
+  <h2>Загрузить версию</h2>
+  <p class="note">Показатели можно ввести вручную или выбрать файл <code>model1.json</code> или <code>model2.json</code>, который создаёт ноутбук обучения.</p>
+  {% if can_admin %}
+  <form method="post" enctype="multipart/form-data">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button type="submit">Сохранить версию</button>
+  </form>
+  {% else %}
+  <div class="alert info">Добавлять версии модели может администратор. <a href="{% url 'login' %}?next={{ request.path }}">Войти</a></div>
+  {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,8 @@
+{% extends "nav/base.html" %}
+{% block content %}
+<div class="page-head">
+  <h1>Нет доступа</h1>
+  <p>Ваша роль — <b>{{ role }}</b>. Это действие доступно только администратору.</p>
+</div>
+<a class="btn" href="{% url 'home' %}">На главную</a>
+{% endblock %}

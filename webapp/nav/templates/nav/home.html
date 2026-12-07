@@ -1,0 +1,70 @@
+{% extends "nav/base.html" %}
+{% block content %}
+<div class="hero">
+  <div>
+    <div class="eyebrow">Компьютерное зрение · навигация</div>
+    <h1>Навигация, которая <span>не теряется без GPS</span></h1>
+    <p>Визуальная одометрия, фильтр Калмана и детектор объектов удерживают положение автомобиля,
+       когда сигнал спутников пропадает или искажается.</p>
+    <div class="btns">
+      <a class="btn" href="{% url 'new_experiment' 'gps' %}">Запустить эксперимент</a>
+      <a class="btn ghost" href="{% url 'new_experiment' 'video' %}">Загрузить видео</a>
+    </div>
+  </div>
+  <!-- схема работы системы (иллюстрация, не результат расчёта) -->
+  <div class="card scheme">
+    <div class="bar"><span>схема работы</span><span style="color: var(--warn)">● потеря GPS</span></div>
+    <svg viewBox="0 0 440 250" role="img" aria-label="Схема: при потере GPS положение продолжает оцениваться по камере">
+      <defs><linearGradient id="route" x1="0" x2="1"><stop offset="0" stop-color="#087f7b"/><stop offset="1" stop-color="#0abab5"/></linearGradient></defs>
+      <path d="M30 215 C 90 205, 85 125, 150 112 S 255 150, 300 92 S 370 45, 410 38" fill="none"
+            stroke="rgba(10,186,181,0.12)" stroke-width="14" stroke-linecap="round"/>
+      <path d="M30 215 C 90 205, 85 125, 150 112 S 255 150, 300 92" fill="none" stroke="url(#route)" stroke-width="3.5" stroke-linecap="round"/>
+      <rect x="168" y="58" width="112" height="118" rx="10" fill="rgba(251,191,36,0.10)" stroke="rgba(180,83,9,0.55)" stroke-dasharray="5 5"/>
+      <text x="178" y="78" fill="#b45309" font-size="10.5">GPS НЕТ СИГНАЛА</text>
+      <text x="178" y="164" fill="#5d6e6c" font-size="10">камера + Калман</text>
+      <circle cx="300" cy="92" r="6" fill="#0abab5"/><circle cx="300" cy="92" r="15" fill="none" stroke="#0abab5" opacity="0.4"/>
+      <text x="36" y="238" fill="#5d6e6c" font-size="10">старт</text>
+      <text x="312" y="120" fill="#5d6e6c" font-size="10">оценка положения</text>
+    </svg>
+  </div>
+</div>
+
+<div class="grid grid-4" style="margin-bottom: 20px">
+  <div class="stat"><div class="label">Заезды KITTI</div>
+    <div class="value">{{ drives|length }}</div>
+    <div class="hint">{% if drives %}{{ drives|join:", " }}{% else %}подключите на странице «Данные»{% endif %}</div></div>
+  <div class="stat"><div class="label">Версии модели</div><div class="value">{{ models_count }}</div>
+    <div class="hint">детектор объектов YOLO</div></div>
+  <div class="stat"><div class="label">Обработано изображений</div><div class="value">{{ detections_count }}</div>
+    <div class="hint">на странице «Детекция»</div></div>
+  <div class="stat"><div class="label">Последних запусков</div><div class="value">{{ experiments|length }}</div>
+    <div class="hint">все — в «Экспериментах»</div></div>
+</div>
+
+<div class="card">
+  <h2>Запустить</h2>
+  <div class="actions">
+    <a class="action" href="{% url 'new_experiment' 'video' %}"><b>Обработка видео</b><span>объекты и их треки на своём видео</span><span class="go">> загрузить</span></a>
+    <a class="action" href="{% url 'new_experiment' 'gps' %}"><b>Навигация при сбоях GPS</b><span>одометрия, GPS и фильтр Калмана</span><span class="go">> запустить</span></a>
+    <a class="action" href="{% url 'new_experiment' 'pipeline' %}"><b>Единый конвейер</b><span>от кадра камеры до оценки положения</span><span class="go">> запустить</span></a>
+    <a class="action" href="{% url 'new_experiment' 'evaluate' %}"><b>Оценка детектора</b><span>Precision, Recall, mAP по классам</span><span class="go">> запустить</span></a>
+    <a class="action" href="{% url 'new_experiment' 'train' %}"><b>Обучение детектора</b><span>короткое обучение новой версии</span><span class="go">> запустить</span></a>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Последние запуски</h2>
+  {% if experiments %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>№</th><th>Вид</th><th>Состояние</th><th>Создан</th></tr></thead>
+    <tbody>
+    {% for item in experiments %}
+    <tr><td><a href="{% url 'experiment' item.id %}">{{ item.id }}</a></td><td>{{ item.title }}</td>
+        <td><span class="badge {{ item.status }}">{{ item.get_status_display }}</span></td>
+        <td>{{ item.created|date:"d.m.Y H:i" }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}<p class="empty">Запусков пока нет — выберите действие выше.</p>{% endif %}
+</div>
+{% endblock %}

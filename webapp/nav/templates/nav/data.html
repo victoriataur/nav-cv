@@ -1,0 +1,38 @@
+{% extends "nav/base.html" %}
+{% block content %}
+<div class="page-head">
+  <h1>Данные</h1>
+  <p>Заезды KITTI для навигации и набор данных детектора.</p>
+</div>
+
+<div class="grid grid-2">
+  <div class="stat"><div class="label">Доступные заезды</div>
+    <div class="value">{% if drives %}{{ drives|join:", " }}{% else %}нет{% endif %}</div>
+    <div class="hint">папка <code>{{ data_root }}</code></div></div>
+  <div class="stat"><div class="label">Набор данных детектора</div>
+    <div class="value">{% if detector_data %}<span class="badge done">есть</span>{% else %}<span class="badge queued">нет</span>{% endif %}</div>
+    <div class="hint">нужен только для оценки и обучения детектора</div></div>
+</div>
+
+<div class="card" style="margin-top: 20px">
+  <h2>Подключить файл датасета</h2>
+  {% if message %}<div class="alert {% if 'Подключены' in message %}ok{% else %}bad{% endif %}">{{ message }}</div>{% endif %}
+  <p class="note">Файл <code>dataset_kitti_nav.zip</code> создаётся ноутбуком в Colab и хранится на Google Drive.
+     Он большой (около 2 ГБ), поэтому удобнее скачать его на компьютер и указать путь.</p>
+  {% if can_admin %}
+  <form method="post" enctype="multipart/form-data">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button type="submit">Подключить</button>
+  </form>
+  {% else %}
+  <div class="alert info">Подключать данные может администратор. <a href="{% url 'login' %}?next={{ request.path }}">Войти</a></div>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Свои файлы</h2>
+  <p class="note" style="margin: 0">Отдельное изображение загружается на странице <a href="{% url 'detect' %}">«Детекция»</a>,
+     видео — на странице <a href="{% url 'new_experiment' 'video' %}">«Обработка видео»</a>.</p>
+</div>
+{% endblock %}

@@ -1,0 +1,17 @@
+{% extends "nav/base.html" %}
+{% block content %}
+<div class="page-head">
+  <h1>Вход</h1>
+  <p>Гость может смотреть результаты. Запускать расчёты может исследователь, управлять данными и моделями — администратор.</p>
+</div>
+
+<div class="card form-grid" style="max-width: 520px">
+  {% if form.errors %}<div class="alert bad">Неверное имя пользователя или пароль.</div>{% endif %}
+  <form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <input type="hidden" name="next" value="{{ next }}">
+    <button type="submit">Войти</button>
+  </form>
+</div>
+{% endblock %}

@@ -1,0 +1,21 @@
+{% extends "nav/base.html" %}
+{% block content %}
+<div class="page-head">
+  <h1>Результат детекции № {{ item.id }}</h1>
+  <p>Модель: <b>{{ item.model_version.name }}</b> · найдено объектов: <b>{{ objects|length }}</b></p>
+</div>
+
+<div class="card">
+  <div class="figure"><img src="/media/{{ item.result_image }}" alt="Изображение с рамками"></div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Класс</th><th>Уверенность</th><th>Рамка (x1, y1, x2, y2)</th></tr></thead>
+    <tbody>
+    {% for obj in objects %}
+    <tr><td><span class="badge info">{{ obj.label }}</span></td><td class="num">{{ obj.score }}</td>
+        <td class="num">{{ obj.box|join:", " }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</div>
+<a class="btn" href="{% url 'detect' %}">Другое изображение</a>
+{% endblock %}

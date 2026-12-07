@@ -1,0 +1,85 @@
+{% extends "nav/base.html" %}
+{% block head %}{% if running %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ item.title }} <span class="note">№ {{ item.id }}</span></h1>
+  <p><span class="badge {{ item.status }}">{{ item.get_status_display }}</span>
+     {% if running %}<span class="note">страница обновляется каждые 5 секунд</span>{% endif %}
+     <span class="note">· {% for key, value in params.items %}{% if key != 'video_path' %}{{ key }} = {{ value }}{% if not forloop.last %}; {% endif %}{% endif %}{% endfor %}</span></p>
+</div>
+
+{% if item.status == "failed" %}
+<div class="card"><div class="alert bad">Ошибка во время расчёта — подробности ниже.</div><pre>{{ item.log }}</pre></div>
+{% endif %}
+
+{% if item.status == "done" %}
+
+  {% if item.kind == "video" %}
+  <div class="grid grid-4" style="margin-bottom: 20px">
+    <div class="stat"><div class="label">Кадров</div><div class="value">{{ result.summary.frames }}</div><div class="hint">{{ result.summary.fps }} кадров/с</div></div>
+    <div class="stat"><div class="label">Объектов прослежено</div><div class="value">{{ result.summary.tracks_total }}</div></div>
+    <div class="stat"><div class="label">Объектов на кадр</div><div class="value">{{ result.summary.objects_per_frame }}</div></div>
+    <div class="stat"><div class="label">По классам</div><div class="hint" style="margin-top: 8px">{% for name, count in result.summary.tracks_by_class.items %}<span class="badge info" style="margin: 0 4px 4px 0">{{ name }}: {{ count }}</span>{% endfor %}</div></div>
+  </div>
+  <p><a class="btn" href="/media/{{ result.video }}">Скачать видео с рамками</a></p>
+  {% endif %}
+
+  {% if item.kind == "gps" %}
+  <div class="card">
+    <h2>Ошибка положения, м <span class="note">(обработано кадров: {{ result.frames }}; среднее по повторам)</span></h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Сценарий</th><th>Способ</th><th>RMSE</th><th>Макс. при сбое</th><th>В конце сбоя</th></tr></thead>
+      <tbody>
+      {% for row in result.rows %}
+      <tr {% if row.method == "fusion" %}class="best"{% endif %}>
+        <td>{{ row.title }}</td><td>{{ row.method_title }}</td><td class="num">{{ row.rmse_m }}</td>
+        <td class="num">{{ row.fault_max_m|default_if_none:"—" }}</td><td class="num">{{ row.fault_end_m|default_if_none:"—" }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+    <p class="note">Цветом выделен фильтр Калмана (фьюжн) — основной способ системы.</p>
+  </div>
+  {% endif %}
+
+  {% if item.kind == "pipeline" %}
+  <div class="grid grid-4" style="margin-bottom: 20px">
+    <div class="stat"><div class="label">Ошибка положения (RMSE)</div><div class="value">{{ result.summary.rmse_m }} м</div><div class="hint">наибольшая {{ result.summary.max_error_m }} м</div></div>
+    <div class="stat"><div class="label">Кадров без GPS</div><div class="value">{{ result.summary.gps_lost_frames }}</div><div class="hint">из {{ result.summary.frames }}</div></div>
+    <div class="stat"><div class="label">Объектов на кадр</div><div class="value">{{ result.summary.objects_per_frame }}</div></div>
+  </div>
+  <div class="card">
+    <h2>Время на кадр, мс</h2>
+    <p style="margin: 0">{% for key, value in result.summary.ms_per_frame.items %}<span class="badge info" style="margin-right: 6px">{{ key }}: {{ value }}</span>{% endfor %}</p>
+  </div>
+  <p><a class="btn" href="/media/{{ result.video }}">Скачать видео</a></p>
+  {% endif %}
+
+  {% if item.kind == "evaluate" %}
+  <div class="grid grid-2" style="margin-bottom: 20px">
+    <div class="stat"><div class="label">mAP@0.5</div><div class="value">{{ result.metrics.mAP }}</div><div class="hint">модель {{ result.model }}</div></div>
+    <div class="stat"><div class="label">Кадров в оценке</div><div class="value">{{ result.images_used }}</div><div class="hint">порог IoU {{ result.metrics.iou_threshold }}</div></div>
+  </div>
+  <div class="card"><div class="table-wrap"><table>
+    <thead><tr><th>Класс</th><th>AP50</th><th>Precision</th><th>Recall</th><th>F1</th><th>Объектов</th></tr></thead>
+    <tbody>
+    {% for name, m in result.metrics.classes.items %}
+    <tr><td>{{ name }}</td><td class="num">{{ m.ap|default_if_none:"—" }}</td><td class="num">{{ m.precision|default_if_none:"—" }}</td>
+        <td class="num">{{ m.recall|default_if_none:"—" }}</td><td class="num">{{ m.f1|default_if_none:"—" }}</td><td class="num">{{ m.n_gt }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div></div>
+  {% endif %}
+
+  {% if item.kind == "train" %}
+  <div class="card">
+    <div class="alert ok">Обучение завершено: эпох {{ result.training.epochs_done }}. Новая версия добавлена на страницу
+      <a href="{% url 'models' %}">«Модели»</a>.</div>
+    <div class="table-wrap"><table class="kv">
+      {% for key, value in result.training.last_epoch.items %}<tr><th>{{ key }}</th><td class="num">{{ value }}</td></tr>{% endfor %}
+    </table></div>
+  </div>
+  {% endif %}
+
+  {% for image in result.images %}<div class="figure"><img src="/media/{{ image }}" alt="Результат"></div>{% endfor %}
+{% endif %}
+{% endblock %}

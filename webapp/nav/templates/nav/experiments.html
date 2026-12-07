@@ -1,0 +1,34 @@
+{% extends "nav/base.html" %}
+{% block content %}
+<div class="page-head">
+  <h1>Эксперименты</h1>
+  <p>Все запуски обработки: параметры, состояние и результаты сохраняются.</p>
+</div>
+
+<div class="card">
+  <h2>Новый запуск</h2>
+  <div class="actions">
+    <a class="action" href="{% url 'new_experiment' 'video' %}"><b>Обработка видео</b><span>объекты и их треки</span><span class="go">> запустить</span></a>
+    <a class="action" href="{% url 'new_experiment' 'gps' %}"><b>Навигация при сбоях GPS</b><span>три способа, четыре сценария</span><span class="go">> запустить</span></a>
+    <a class="action" href="{% url 'new_experiment' 'pipeline' %}"><b>Единый конвейер</b><span>все модули вместе, с видео</span><span class="go">> запустить</span></a>
+    <a class="action" href="{% url 'new_experiment' 'evaluate' %}"><b>Оценка детектора</b><span>метрики по классам</span><span class="go">> запустить</span></a>
+    <a class="action" href="{% url 'new_experiment' 'train' %}"><b>Обучение детектора</b><span>новая версия модели</span><span class="go">> запустить</span></a>
+  </div>
+</div>
+
+<div class="card">
+  <h2>История</h2>
+  {% if items %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>№</th><th>Вид</th><th>Состояние</th><th>Создан</th><th>Завершён</th></tr></thead>
+    <tbody>
+    {% for item in items %}
+    <tr><td><a href="{% url 'experiment' item.id %}">{{ item.id }}</a></td><td>{{ item.title }}</td>
+        <td><span class="badge {{ item.status }}">{{ item.get_status_display }}</span></td>
+        <td>{{ item.created|date:"d.m.Y H:i" }}</td><td>{{ item.finished|date:"d.m.Y H:i"|default:"—" }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}<p class="empty">Запусков пока нет.</p>{% endif %}
+</div>
+{% endblock %}
