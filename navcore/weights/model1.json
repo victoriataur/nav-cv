@@ -1,0 +1,73 @@
+{
+  "name": "kitti_yolo11s",
+  "title": "Версия 1: YOLO11s, 30 эпох на KITTI",
+  "base": "yolo11s.pt",
+  "dataset": "KITTI Object 2D",
+  "epochs_done": 30,
+  "imgsz": 960,
+  "ultralytics": {
+    "precision": 0.9284,
+    "recall": 0.8938,
+    "mAP50": 0.9457,
+    "mAP50_95": 0.7376,
+    "AP50_per_class": {
+      "Car": 0.9764,
+      "Van": 0.9806,
+      "Truck": 0.961,
+      "Pedestrian": 0.8616,
+      "Cyclist": 0.9261,
+      "Tram": 0.9683
+    }
+  },
+  "own_mAP50": 0.9415,
+  "groups": {
+    "baseline_coco": {
+      "iou_threshold": 0.5,
+      "mAP": 0.722,
+      "classes": {
+        "vehicle": {
+          "ap": 0.8166,
+          "precision": 0.8685,
+          "recall": 0.7789,
+          "f1": 0.8212,
+          "threshold": 0.439,
+          "n_gt": 4993,
+          "n_pred": 17013
+        },
+        "pedestrian": {
+          "ap": 0.6275,
+          "precision": 0.7893,
+          "recall": 0.6126,
+          "f1": 0.6898,
+          "threshold": 0.435,
+          "n_gt": 697,
+          "n_pred": 5284
+        }
+      }
+    },
+    "finetuned": {
+      "iou_threshold": 0.5,
+      "mAP": 0.9094,
+      "classes": {
+        "vehicle": {
+          "ap": 0.9712,
+          "precision": 0.9661,
+          "recall": 0.9373,
+          "f1": 0.9515,
+          "threshold": 0.379,
+          "n_gt": 4993,
+          "n_pred": 6886
+        },
+        "pedestrian": {
+          "ap": 0.8476,
+          "precision": 0.9384,
+          "recall": 0.7862,
+          "f1": 0.8556,
+          "threshold": 0.252,
+          "n_gt": 697,
+          "n_pred": 1295
+        }
+      }
+    }
+  }
+}

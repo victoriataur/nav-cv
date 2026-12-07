@@ -1,0 +1,23 @@
+{
+  "name": "kitti_yolo11s_v2",
+  "title": "Версия 2: дообучение версии 1, ещё 30 эпох",
+  "description": "Исходные веса — версия 1, AdamW, lr0 = 0.0002",
+  "dataset": "KITTI Object 2D",
+  "epochs_done": 60,
+  "imgsz": 960,
+  "ultralytics": {
+    "precision": 0.9362,
+    "recall": 0.9038,
+    "mAP50": 0.9532,
+    "mAP50_95": 0.7607,
+    "AP50_per_class": {
+      "Car": 0.981,
+      "Van": 0.9813,
+      "Truck": 0.9662,
+      "Pedestrian": 0.8803,
+      "Cyclist": 0.9301,
+      "Tram": 0.9802
+    }
+  },
+  "own_mAP50": 0.9496
+}
