@@ -280,7 +280,8 @@ python manage.py runserver
 
 ## Размещение в интернете (Hugging Face Spaces)
 
-Сайт размещается на бесплатном хостинге Hugging Face Spaces в контейнере Docker.
+Сайт размещается на Hugging Face Spaces в контейнере Docker.
+Сайт: https://victoriataur-gps-nav.hf.space
 
 | Файл | Назначение |
 |---|---|
