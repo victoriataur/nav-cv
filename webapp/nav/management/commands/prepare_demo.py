@@ -32,7 +32,7 @@ class Command(BaseCommand):
         # все файлы моделей по порядку версий
         files = sorted((Path(settings.PROJECT_ROOT) / "weights").glob("model*.pt"))
         if not files:
-            self.stdout.write("В папке weights нет файлов model*.pt — модели не зарегистрированы.")
+            self.stdout.write("В папке weights нет файлов model*.pt, модели не зарегистрированы.")
         for weights in files:
             self.register(weights)
 
@@ -42,10 +42,10 @@ class Command(BaseCommand):
         for username, env_name, local_password in DEMO_USERS:
             if User.objects.filter(username=username).exists():
                 continue
-            # на хостинге пароль берётся только из настроек, на своём компьютере — пароль для показа
+            # на хостинге пароль берётся только из настроек, на своём компьютере пароль для показа
             password = os.environ.get(env_name) or (None if settings.PRODUCTION else local_password)
             if not password:
-                self.stdout.write(f"{username}: не создан — задайте пароль в переменной {env_name}.")
+                self.stdout.write(f"{username}: не создан, задайте пароль в переменной {env_name}.")
                 continue
             if username == "admin":
                 User.objects.create_superuser(username, password=password)
@@ -66,7 +66,7 @@ class Command(BaseCommand):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(weights, target)
 
-        # показатели — из описания модели
+        # показатели из описания модели
         metrics = info.get("ultralytics", {})
         ModelVersion.objects.create(
             name=name,

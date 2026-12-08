@@ -38,7 +38,7 @@
   <div class="stat"><div class="label">Обработано изображений</div><div class="value">{{ detections_count }}</div>
     <div class="hint">на странице «Детекция»</div></div>
   <div class="stat"><div class="label">Последних запусков</div><div class="value">{{ experiments|length }}</div>
-    <div class="hint">все — в «Экспериментах»</div></div>
+    <div class="hint">все в разделе «Эксперименты»</div></div>
 </div>
 
 <div class="card">
@@ -65,6 +65,6 @@
     {% endfor %}
     </tbody>
   </table></div>
-  {% else %}<p class="empty">Запусков пока нет — выберите действие выше.</p>{% endif %}
+  {% else %}<p class="empty">Запусков пока нет. Выберите действие выше.</p>{% endif %}
 </div>
 {% endblock %}

@@ -4,7 +4,7 @@ from django.contrib import admin
 from .models import Detection, Experiment, ModelVersion
 
 # заголовок панели
-admin.site.site_header = "GPS-NAV — администрирование"
+admin.site.site_header = "GPS-NAV: администрирование"
 admin.site.site_title = "GPS-NAV"
 
 

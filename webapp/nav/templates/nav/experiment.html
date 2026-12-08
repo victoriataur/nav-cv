@@ -9,7 +9,7 @@
 </div>
 
 {% if item.status == "failed" %}
-<div class="card"><div class="alert bad">Ошибка во время расчёта — подробности ниже.</div><pre>{{ item.log }}</pre></div>
+<div class="card"><div class="alert bad">Ошибка во время расчёта, подробности ниже.</div><pre>{{ item.log }}</pre></div>
 {% endif %}
 
 {% if item.status == "done" %}
@@ -33,11 +33,11 @@
       {% for row in result.rows %}
       <tr {% if row.method == "fusion" %}class="best"{% endif %}>
         <td>{{ row.title }}</td><td>{{ row.method_title }}</td><td class="num">{{ row.rmse_m }}</td>
-        <td class="num">{{ row.fault_max_m|default_if_none:"—" }}</td><td class="num">{{ row.fault_end_m|default_if_none:"—" }}</td></tr>
+        <td class="num">{{ row.fault_max_m|default_if_none:"нет" }}</td><td class="num">{{ row.fault_end_m|default_if_none:"нет" }}</td></tr>
       {% endfor %}
       </tbody>
     </table></div>
-    <p class="note">Цветом выделен фильтр Калмана (фьюжн) — основной способ системы.</p>
+    <p class="note">Цветом выделен фильтр Калмана (фьюжн), основной способ системы.</p>
   </div>
   {% endif %}
 
@@ -63,8 +63,8 @@
     <thead><tr><th>Класс</th><th>AP50</th><th>Precision</th><th>Recall</th><th>F1</th><th>Объектов</th></tr></thead>
     <tbody>
     {% for name, m in result.metrics.classes.items %}
-    <tr><td>{{ name }}</td><td class="num">{{ m.ap|default_if_none:"—" }}</td><td class="num">{{ m.precision|default_if_none:"—" }}</td>
-        <td class="num">{{ m.recall|default_if_none:"—" }}</td><td class="num">{{ m.f1|default_if_none:"—" }}</td><td class="num">{{ m.n_gt }}</td></tr>
+    <tr><td>{{ name }}</td><td class="num">{{ m.ap|default_if_none:"нет" }}</td><td class="num">{{ m.precision|default_if_none:"нет" }}</td>
+        <td class="num">{{ m.recall|default_if_none:"нет" }}</td><td class="num">{{ m.f1|default_if_none:"нет" }}</td><td class="num">{{ m.n_gt }}</td></tr>
     {% endfor %}
     </tbody>
   </table></div></div>

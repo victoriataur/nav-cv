@@ -15,12 +15,12 @@
     {% for v in versions %}
     <tr {% if v.id == best %}class="best"{% endif %}>
       <td><b>{{ v.name }}</b>{% if v.id == best %} <span class="badge done">лучшая</span>{% endif %}</td>
-      <td class="num">{{ v.epochs|default:"—" }}</td>
-      <td class="num">{{ v.precision|floatformat:3|default:"—" }}</td>
-      <td class="num">{{ v.recall|floatformat:3|default:"—" }}</td>
-      <td class="num">{{ v.map50|floatformat:3|default:"—" }}</td>
-      <td class="num">{{ v.map50_95|floatformat:3|default:"—" }}</td>
-      <td class="num">{% if v.app_map50 is not None %}{{ v.app_map50|floatformat:3 }} <span class="note">({{ v.eval_images }} кадров)</span>{% else %}—{% endif %}</td>
+      <td class="num">{{ v.epochs|default:"нет" }}</td>
+      <td class="num">{{ v.precision|floatformat:3|default:"нет" }}</td>
+      <td class="num">{{ v.recall|floatformat:3|default:"нет" }}</td>
+      <td class="num">{{ v.map50|floatformat:3|default:"нет" }}</td>
+      <td class="num">{{ v.map50_95|floatformat:3|default:"нет" }}</td>
+      <td class="num">{% if v.app_map50 is not None %}{{ v.app_map50|floatformat:3 }} <span class="note">({{ v.eval_images }} кадров)</span>{% else %}нет{% endif %}</td>
       <td>{{ v.description }}</td><td>{{ v.created|date:"d.m.Y H:i" }}</td>
     </tr>
     {% endfor %}

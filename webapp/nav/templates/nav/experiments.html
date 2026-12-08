@@ -25,7 +25,7 @@
     {% for item in items %}
     <tr><td><a href="{% url 'experiment' item.id %}">{{ item.id }}</a></td><td>{{ item.title }}</td>
         <td><span class="badge {{ item.status }}">{{ item.get_status_display }}</span></td>
-        <td>{{ item.created|date:"d.m.Y H:i" }}</td><td>{{ item.finished|date:"d.m.Y H:i"|default:"—" }}</td></tr>
+        <td>{{ item.created|date:"d.m.Y H:i" }}</td><td>{{ item.finished|date:"d.m.Y H:i"|default:"нет" }}</td></tr>
     {% endfor %}
     </tbody>
   </table></div>
