@@ -1,0 +1,53 @@
+# настройки проекта
+
+data:
+  root: data
+  date: "2011_09_30"    # дата съёмки
+  camera: 2             # левая цветная камера
+  drives:
+    - "0016"            # шоссе, короткий
+    - "0027"            # город, основной
+    - "0034"            # город
+
+vo:                     # визуальная одометрия
+  frontend: klt         # klt или orb
+  estimator: opencv     # opencv или own (свой RANSAC)
+  matcher: own
+  n_features: 2000
+  ransac_iterations: 500
+  threshold_px: 1.0     # порог RANSAC, пиксели
+  min_step_m: 0.01      # меньше - машина стоит, м
+  rotation_only_below_m: 0.1   # меньше - только поворот, м
+  use_rotation_only: true      # false - без оптимизации
+  min_inliers: 30
+  speed_scale_error: 0.0       # ошибка датчика скорости, доля
+  speed_noise_mps: 0.0         # шум датчика скорости, м/с
+  seed: 0
+
+gps:                    # имитация GPS
+  sigma_m: 1.0          # шум, м
+  rate_hz: 1.0          # частота, Гц
+  seeds: 5              # число повторов
+
+ekf:                    # фильтр Калмана
+  k_forward: 0.03       # ошибка шага вдоль движения
+  k_lateral: 0.02       # ошибка шага поперёк движения
+  sigma_step_m: 0.005
+  sigma_theta_deg: 0.12 # ошибка поворота за шаг, градусы
+  init_sigma_xy_m: 1.0
+  init_sigma_theta_deg: 3.0
+
+monitor:                # монитор качества GPS
+  max_reported_sigma_m: 15.0   # хуже этой точности не используется, м
+  gate_chi2: 13.8       # порог хи-квадрат
+  max_rejections: 15    # отказов подряд до принудительного приёма
+  lost_after_s: 2.5     # сигнал потерян, с
+
+detection:              # детектор объектов
+  weights: weights/model2.pt   # версия 2
+  base_weights: yolo11s.pt
+  imgsz: 960
+  conf: 0.25            # минимальная уверенность
+  mask_margin_px: 8     # запас вокруг рамки, пиксели
+
+results_dir: results
