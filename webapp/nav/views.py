@@ -11,7 +11,7 @@ from .forms import DataForm, DetectionForm, EvaluateForm, GpsForm, ModelVersionF
 from .models import Detection, Experiment, ModelVersion
 from .roles import check_role, is_admin, is_researcher
 
-# какие запуски доступны исследователю; обучение — только администратору
+# какие запуски доступны исследователю, обучение доступно только администратору
 RESEARCHER_KINDS = ("gps", "pipeline", "evaluate", "video")
 
 
@@ -94,7 +94,7 @@ def detect(request):
     # применять модель может исследователь или администратор
     if request.method == "POST" and (denied := check_role(request, is_researcher)):
         return denied
-    # изображение загружено — запускаем модель
+    # изображение загружено, запускаем модель
     form = DetectionForm(request.POST or None, request.FILES or None)
     if request.method == "POST" and form.is_valid():
         detection = form.save()
@@ -102,7 +102,7 @@ def detect(request):
             services.run_detection(detection)
             return redirect("detection", detection_id=detection.id)
         except Exception as problem:
-            # файл не является изображением — запись удаляется, показывается ошибка
+            # файл не является изображением - запись удаляется, показывается ошибка
             detection.delete()
             error = str(problem)
     recent = Detection.objects.exclude(result_image="").order_by("-created")[:6]
@@ -129,6 +129,30 @@ def experiment(request, experiment_id):
     return render(request, "nav/experiment.html", context)
 
 
+def navigator(request, experiment_id=None):
+    """просмотр поездки как в навигаторе: карта, кадр камеры, состояние GPS"""
+    if experiment_id is None:
+        # без номера открывается последний готовый эксперимент «Единый конвейер»
+        for item in Experiment.objects.filter(kind="pipeline", status="done").order_by("-created"):
+            if services.has_navigator(item):
+                return redirect("navigator_experiment", experiment_id=item.id)
+        return render(request, "nav/navigator.html", {"item": None})
+    item = get_object_or_404(Experiment, id=experiment_id)
+    if not services.has_navigator(item):
+        raise Http404("Для этого запуска нет данных поездки")
+    return render(request, "nav/navigator.html", {"item": item, "data": services.navigator_data(item)})
+
+
+def navigator_frame(request, experiment_id, index):
+    """кадр камеры для страницы «Навигатор»"""
+    item = get_object_or_404(Experiment, id=experiment_id)
+    if not services.has_navigator(item) or index >= len(services.get_drive(item.params()["drive"])):
+        raise Http404("Кадр не найден")
+    response = HttpResponse(services.navigator_frame(item, index), content_type="image/jpeg")
+    response["Cache-Control"] = "max-age=86400"
+    return response
+
+
 def new_experiment(request, kind):
     """форма запуска этапа обработки. kind: gps, pipeline, train или evaluate"""
     # у каждого вида запуска своя форма
@@ -137,13 +161,13 @@ def new_experiment(request, kind):
     titles = dict(Experiment.KINDS)
     if kind not in forms:
         return redirect("experiments")
-    # права: исследователю — эксперименты и видео, администратору — ещё и обучение
+    # права: исследователь - эксперименты и видео, администратор - ещё и обучение
     check = is_researcher if kind in RESEARCHER_KINDS else is_admin
     if denied := check_role(request, check):
         return denied
 
     form = forms[kind](request.POST or None, request.FILES or None)
-    # список заездов — те, что есть на компьютере
+    # список заездов тот, что есть на компьютере
     if "drive" in form.fields:
         form.fields["drive"].choices = [(d, d) for d in services.available_drives()]
 
