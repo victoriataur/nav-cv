@@ -1,0 +1,138 @@
+{% extends "nav/base.html" %}
+{% block title %}Навигатор · GPS-Nav{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+  .nav-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 18px; }
+  #map { height: 520px; border-radius: var(--radius); border: 1px solid var(--line); background: #e8eeee; }
+  .camera { width: 100%; border-radius: 10px; background: #000; aspect-ratio: 800 / 242; object-fit: cover; display: block; }
+  .gps-state { font-weight: 600; padding: 10px 14px; border-radius: 10px; margin: 14px 0; }
+  .gps-state.GOOD { color: var(--ok); background: var(--ok-soft); }
+  .gps-state.DEGRADED { color: var(--warn); background: var(--warn-soft); }
+  .gps-state.LOST { color: var(--bad); background: var(--bad-soft); }
+  .nav-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .nav-stats .stat { padding: 12px 14px; }
+  .nav-stats .value { font-size: 22px; }
+  .controls { display: flex; align-items: center; gap: 12px; margin-top: 14px; flex-wrap: wrap; }
+  .controls input[type=range] { flex: 1; min-width: 160px; }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin-top: 10px; }
+  .legend i { display: inline-block; width: 22px; height: 4px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+  @media (max-width: 900px) { .nav-grid { grid-template-columns: 1fr; } #map { height: 380px; } }
+</style>
+{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Навигатор</h1>
+  {% if item %}
+  <p class="note">Запуск № {{ item.id }} · заезд {{ data.drive }} · сценарий: {{ data.scenario }} · кадров: {{ data.frames }}.
+    Нажмите «Воспроизвести»: машина едет по маршруту, а при потере GPS положение продолжает оцениваться по камере.</p>
+  {% endif %}
+</div>
+
+{% if not item %}
+<div class="card">
+  <p>Пока нет готового эксперимента «Единый конвейер». Запустите его, и поездка появится здесь.</p>
+  <p><a class="btn" href="{% url 'new_experiment' 'pipeline' %}">Запустить единый конвейер</a></p>
+</div>
+{% else %}
+<div class="nav-grid">
+  <div class="card" style="padding: 14px">
+    <div id="map"></div>
+    <div class="legend">
+      <span><i style="background:#9aa5a4"></i>настоящий путь</span>
+      <span><i style="background:#d92d20"></i>только GPS</span>
+      <span><i style="background:#0abab5"></i>камера + GPS (система)</span>
+      <span><i style="background:#475467; width:8px; height:8px; border-radius:50%"></i>измерения GPS</span>
+    </div>
+    <div class="controls">
+      <button type="button" id="play">Воспроизвести</button>
+      <input type="range" id="slider" min="0" max="{{ data.frames|add:'-1' }}" value="0">
+      <select id="speed" style="width: auto">
+        <option value="1">×1</option><option value="2" selected>×2</option><option value="4">×4</option>
+      </select>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Камера</h2>
+    <img id="camera" class="camera" alt="Кадр камеры с найденными объектами">
+    <div id="gps-state" class="gps-state GOOD">GPS: сигнал есть</div>
+    <div class="nav-stats">
+      <div class="stat"><div class="label">Время</div><div class="value" id="time">0.0 с</div></div>
+      <div class="stat"><div class="label">Объектов в кадре</div><div class="value" id="objects">0</div></div>
+      <div class="stat"><div class="label">Ошибка системы</div><div class="value" id="error">0 м</div><div class="hint">камера + GPS</div></div>
+      <div class="stat"><div class="label">Ошибка только GPS</div><div class="value" id="gps-error">0 м</div><div class="hint">для сравнения</div></div>
+    </div>
+  </div>
+</div>
+{{ data|json_script:"nav-data" }}
+<script>
+  // данные поездки: траектории в широте и долготе и состояние на каждом кадре
+  const D = JSON.parse(document.getElementById("nav-data").textContent);
+  const frameUrl = (k) => "{% url 'navigator_frame' item.id 0 %}".replace(/0\/$/, k + "/");
+  const STATES = {GOOD: "GPS: сигнал есть", DEGRADED: "GPS: сигнал ненадёжен, измерения отбрасываются", LOST: "GPS: сигнал потерян, положение по камере"};
+
+  // карта и линии маршрута
+  const map = L.map("map");
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+              {maxZoom: 19, attribution: "&copy; участники OpenStreetMap"}).addTo(map);
+  L.polyline(D.reference, {color: "#9aa5a4", weight: 6, opacity: 0.7}).addTo(map);
+  const gpsLine = L.polyline([], {color: "#d92d20", weight: 3}).addTo(map);
+  const estLine = L.polyline([], {color: "#0abab5", weight: 4}).addTo(map);
+  const gpsDots = L.layerGroup().addTo(map);
+  const gpsCar = L.circleMarker(D.gps_only[0], {radius: 6, color: "#d92d20", fillOpacity: 1}).addTo(map);
+  const car = L.circleMarker(D.estimate[0], {radius: 8, color: "#075e5b", fillColor: "#0abab5", fillOpacity: 1, weight: 3}).addTo(map);
+  map.fitBounds(L.latLngBounds(D.reference.concat(D.gps_only)).pad(0.15));
+
+  const camera = document.getElementById("camera");
+  const slider = document.getElementById("slider");
+  const playButton = document.getElementById("play");
+  let k = 0, timer = null, loading = false, wanted = 0;
+
+  // кадр камеры: следующий запрашивается только после загрузки предыдущего, чтобы просмотр не отставал
+  function loadCamera() {
+    if (loading) return;
+    loading = true;
+    const index = wanted;
+    camera.onload = camera.onerror = () => { loading = false; if (wanted !== index) loadCamera(); };
+    camera.src = frameUrl(index);
+  }
+
+  // показать кадр k: положение на карте, кадр камеры, состояние GPS, ошибки
+  function show(index) {
+    k = index;
+    slider.value = k;
+    estLine.setLatLngs(D.estimate.slice(0, k + 1));
+    gpsLine.setLatLngs(D.gps_only.slice(0, k + 1));
+    car.setLatLng(D.estimate[k]);
+    gpsCar.setLatLng(D.gps_only[k]);
+    gpsDots.clearLayers();
+    D.gps_frames.forEach((frame, i) => {
+      if (frame <= k) L.circleMarker(D.gps_points[i], {radius: 2.5, color: "#475467", fillOpacity: 1, weight: 1}).addTo(gpsDots);
+    });
+    wanted = k;
+    loadCamera();
+    const state = document.getElementById("gps-state");
+    state.className = "gps-state " + D.status[k];
+    state.textContent = STATES[D.status[k]] || D.status[k];
+    document.getElementById("time").textContent = D.time[k].toFixed(1) + " с";
+    document.getElementById("objects").textContent = D.objects[k];
+    document.getElementById("error").textContent = D.error[k].toFixed(1) + " м";
+    document.getElementById("gps-error").textContent = D.gps_only_error[k].toFixed(1) + " м";
+  }
+
+  function stop() { clearInterval(timer); timer = null; playButton.textContent = "Воспроизвести"; }
+  function play() {
+    if (k >= D.frames - 1) show(0);
+    const speed = Number(document.getElementById("speed").value);
+    playButton.textContent = "Пауза";
+    // камера снимает 10 кадров в секунду
+    timer = setInterval(() => { if (k >= D.frames - 1) { stop(); return; } show(k + 1); }, 100 / speed);
+  }
+  playButton.addEventListener("click", () => timer ? stop() : play());
+  slider.addEventListener("input", () => { stop(); show(Number(slider.value)); });
+  document.getElementById("speed").addEventListener("change", () => { if (timer) { stop(); play(); } });
+  show(0);
+</script>
+{% endif %}
+{% endblock %}
