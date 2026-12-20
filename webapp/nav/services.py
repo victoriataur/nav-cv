@@ -147,6 +147,9 @@ def pipeline_task(experiment):
     out_dir = experiment_dir(experiment)
     summary = run_pipeline(drive, detections, config, scenario, out_dir=out_dir, max_frames=n)
 
+    # рамки объектов по кадрам нужны странице «Навигатор»
+    (out_dir / "detections.json").write_text(json.dumps(detections), encoding="utf-8")
+
     images = [media_path(path) for path in sorted(out_dir.glob("frame_*.jpg"))]
     return {"summary": summary, "images": images, "video": media_path(out_dir / "pipeline.mp4")}
 
@@ -325,3 +328,84 @@ def start_experiment(kind, title, params, background=True):
     else:
         run_experiment(experiment.id)
     return experiment
+
+
+# страница «Навигатор»: просмотр поездки на карте
+
+# заезды хранятся в памяти
+_drives = {}
+
+
+def get_drive(drive_id):
+    """заезд KITTI по номеру (читается один раз)"""
+    data = project_config()["data"]
+    key = (str(settings.NAV_DATA_ROOT), drive_id)
+    if key not in _drives:
+        _drives[key] = KittiRawDrive(data["root"], data["date"], drive_id, data["camera"])
+    return _drives[key]
+
+
+def has_navigator(experiment):
+    """можно ли показать поездку, готовый эксперимент «Единый конвейер» с журналом кадров"""
+    folder = Path(settings.MEDIA_ROOT) / "experiments" / str(experiment.id)
+    return experiment.kind == "pipeline" and experiment.status == "done" and (folder / "frames.json").exists()
+
+
+def navigator_data(experiment):
+    """траектории в широте и долготе и состояние системы на каждом кадре"""
+    params = experiment.params()
+    config = project_config()
+    frames = json.loads((experiment_dir(experiment) / "frames.json").read_text(encoding="utf-8"))
+    drive = get_drive(params["drive"])
+    n = len(frames)
+
+    # измерения GPS и положение только по GPS, тот же сценарий и тот же шум, что в эксперименте
+    reference = drive.poses_imu[:, :2, 3]
+    scenario = make_scenario(params["scenario"], float(drive.timestamps[n - 1]))
+    gps = simulate_gps(reference, drive.timestamps, scenario, sigma=config["gps"]["sigma_m"],
+                       rate_hz=config["gps"]["rate_hz"], seed=0)
+    gps_only = gps_only_track(gps, drive.timestamps)[:n]
+    estimate = np.array([[r["x"], r["y"]] for r in frames])
+
+    # широта и долгота (начало координат в первом кадре заезда)
+    lat0, lon0 = float(drive.oxts["lat"][0]), float(drive.oxts["lon"][0])
+    scale = mercator_scale(lat0)
+    x0, y0 = latlon_to_mercator(lat0, lon0, scale)
+
+    def to_latlon(xy):
+        lat, lon = mercator_to_latlon(xy[:, 0] + x0, xy[:, 1] + y0, scale)
+        return np.round(np.stack([lat, lon], axis=1), 7).tolist()
+
+    measured = np.flatnonzero(gps.valid[:n])
+    return {
+        "frames": n,
+        "drive": params["drive"],
+        "scenario": scenario.title,
+        "reference": to_latlon(reference[:n]),
+        "estimate": to_latlon(estimate),
+        "gps_only": to_latlon(gps_only),
+        "gps_points": to_latlon(gps.xy[measured]),
+        "gps_frames": measured.tolist(),
+        "time": [r["time"] for r in frames],
+        "error": [r["error_m"] for r in frames],
+        "gps_only_error": np.round(np.linalg.norm(gps_only - reference[:n], axis=1), 2).tolist(),
+        "status": [r["gps"] for r in frames],
+        "objects": [r["objects"] for r in frames],
+    }
+
+
+def navigator_frame(experiment, index):
+    """кадр камеры с рамками объектов в формате JPEG"""
+    drive = get_drive(experiment.params()["drive"])
+    image = drive.load_image(index)
+    path = experiment_dir(experiment) / "detections.json"
+    if path.exists():
+        detections = json.loads(path.read_text(encoding="utf-8"))
+        if index < len(detections):
+            image = draw_detections(image, detections[index])
+    # уменьшенный кадр, чтобы просмотр шёл без задержек
+    height, width = image.shape[:2]
+    if width > 800:
+        image = cv2.resize(image, (800, round(height * 800 / width)), interpolation=cv2.INTER_AREA)
+    ok, data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 75])
+    return data.tobytes()
