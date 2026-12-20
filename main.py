@@ -19,7 +19,7 @@ from navcore.gps import standard_scenarios
 from navcore.kitti import build_dataset_archive, ensure_drive, KittiRawDrive
 from navcore.metrics import position_errors, trajectory_report
 from navcore.odometry import visual_odometry, VOConfig
-from navcore.pipeline import run_pipeline
+from navcore.pipeline import NavigationSystem, run_pipeline
 from navcore.plots import draw_detections, plot_position_errors, plot_speed, plot_trajectories
 
 # четыре варианта одометрии: способ поиска точек + способ оценки движения
@@ -285,7 +285,7 @@ def run_optimization(config, drive_id, download=True):
                          "final_error_m": report["final_error_m"],
                          "step_status": result.status_counts()})
 
-    # график «до / после»
+    # график «до и после»
     plot_trajectories(trajectories, title=f"Оптимизация одометрии, заезд {drive_id}",
                       save_path=out_dir / f"{drive_id}_odometry.png")
     plt.close("all")
@@ -324,6 +324,70 @@ def run_speed_test(config, drive_id, errors=(0.0, 0.01, 0.03), download=True):
     return rows
 
 
+# скорость обработки кадра
+
+def run_timing(config, drive_id, max_frames=300, device=None, weights=None, download=True):
+    """замер времени обработки кадра по этапам и сравнение с частотой съёмки камеры"""
+    drive = load_drive(config, drive_id, download)
+    det = config["detection"]
+    weights = weights or det["weights"]
+    detector = Detector(weights, conf=det["conf"], imgsz=det["imgsz"], device=device)
+    system = NavigationSystem(drive, config, find_scenario(drive, "nominal"))
+    n = min(max_frames or len(drive), len(drive))
+
+    # прогрев: первые запуски нейросети всегда медленнее
+    for k in range(3):
+        detector.detect([drive.load_image(k)])
+
+    # кадры по одному, как при работе с камерой в реальном времени
+    stages = ("reading", "detection", "vo", "fusion", "tracking")
+    times = {name: [] for name in stages}
+    totals = []
+    for k in range(n):
+        started = time.perf_counter()
+        image = drive.load_image(k)
+        loaded = time.perf_counter()
+        detections = detector.detect([image])[0]
+        detected = time.perf_counter()
+        before = dict(system.stage_time)
+        system.process_frame(k, image, detections)
+        totals.append(time.perf_counter() - started)
+        times["reading"].append(loaded - started)
+        times["detection"].append(detected - loaded)
+        for name in ("vo", "fusion", "tracking"):
+            times[name].append(system.stage_time[name] - before[name])
+
+    # среднее время этапов и сравнение с частотой камеры
+    totals = np.array(totals)
+    camera_hz = 1.0 / float(np.median(np.diff(drive.timestamps)))
+    navigation = totals - np.array(times["detection"])
+    summary = {
+        "drive": drive_id,
+        "device": device_name(device),
+        "weights": Path(weights).name,
+        "frames": n,
+        "camera_hz": round(camera_hz, 1),
+        "ms_per_frame": {name: round(float(np.mean(values)) * 1000, 1) for name, values in times.items()},
+        "total_ms": round(float(totals.mean()) * 1000, 1),
+        "total_p95_ms": round(float(np.percentile(totals, 95)) * 1000, 1),
+        "fps": round(1.0 / float(totals.mean()), 1),
+        "fps_without_detector": round(1.0 / float(navigation.mean()), 1),
+        "real_time": bool(totals.mean() <= 1.0 / camera_hz),
+    }
+    kind = "cpu" if "процессор" in summary["device"] else "gpu"
+    save_json(Path(config["results_dir"]) / "timing" / f"{drive_id}_{kind}.json", summary)
+    return summary
+
+
+def device_name(device):
+    """название устройства, на котором работает детектор"""
+    import torch
+
+    if device != "cpu" and torch.cuda.is_available():
+        return torch.cuda.get_device_name(0)
+    return f"процессор (ядер: {os.cpu_count()})"
+
+
 # командная строка
 
 def print_gps_table(rows):
@@ -342,11 +406,11 @@ def make_parser():
     commands = parser.add_subparsers(dest="command", required=True)
 
     # у всех команд, кроме dataset, есть номер заезда
-    for name in ("reference", "vo", "vo-compare", "gps", "vo-mask", "run", "optimize", "speed"):
+        for name in ("reference", "vo", "vo-compare", "gps", "vo-mask", "run", "optimize", "speed", "timing"):
         command = commands.add_parser(name)
         command.add_argument("--drive", default="0016", help="номер заезда, например 0016")
         command.add_argument("--no-download", action="store_true", help="не скачивать данные")
-        if name in ("vo", "vo-compare", "run"):
+        if name in ("vo", "vo-compare", "run", "timing"):
             command.add_argument("--max-frames", type=int, default=None, help="обработать только первые N кадров")
         if name == "vo":
             command.add_argument("--frontend", choices=["klt", "orb"], default=None)
@@ -356,6 +420,8 @@ def make_parser():
         if name == "run":
             command.add_argument("--scenario", default="outage_30", help="сценарий сбоя GPS")
             command.add_argument("--no-video", action="store_true", help="не записывать видео")
+         if name == "timing":
+            command.add_argument("--device", default=None, help="cpu - замер на процессоре")
 
     web = commands.add_parser("web")
     web.add_argument("--port", type=int, default=8000, help="порт веб-приложения")
@@ -422,6 +488,8 @@ def main():
         result = run_optimization(config, args.drive, download)
     elif args.command == "speed":
         result = run_speed_test(config, args.drive, download=download)
+    elif args.command == "timing":
+        result = run_timing(config, args.drive, args.max_frames or 300, args.device, download=download)
     else:  # dataset
         data = config["data"]
         for drive_id in data["drives"]:
