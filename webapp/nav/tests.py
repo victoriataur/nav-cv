@@ -1,4 +1,4 @@
-"""функциональные тесты веб-приложения: страницы открываются, формы работают. Нейросеть в тестах не запускается — детектор заменяется простой заглушкой, поэтому тесты идут быстро и не требуют файла весов"""
+"""функциональные тесты веб-приложения: страницы открываются, формы работают. Нейросеть в тестах не запускается, детектор заменяется простой заглушкой, поэтому тесты идут быстро и не требуют файла весов"""
 import json
 import shutil
 import sys
@@ -45,7 +45,7 @@ class WebAppTests(TestCase):
         self.settings_override = override_settings(MEDIA_ROOT=self.folder / "media", NAV_DATA_ROOT=data_root)
         self.settings_override.enable()
         services._detectors.clear()
-        # большинство тестов проверяет работу сайта от имени администратора
+        # проверяет работу сайта от имени администратора
         self.client = Client()
         self.client.force_login(User.objects.create_superuser("admin", password="test-password"))
 
@@ -115,6 +115,26 @@ class WebAppTests(TestCase):
         self.assertEqual(item.status, "done", item.log)
         self.assertEqual(item.result()["summary"]["frames"], N_FRAMES)
         self.assertContains(self.client.get(f"/experiments/{item.id}/"), "Скачать видео")
+      def test_navigator_shows_trip(self):
+        """навигатор: страница поездки с траекториями на карте и кадры камеры"""
+        self.assertContains(self.client.get("/navigator/"), "Пока нет готового эксперимента")
+        self.add_model()
+        params = {"drive": DRIVE, "model_version": ModelVersion.objects.get().id, "scenario": "outage",
+                  "max_frames": N_FRAMES}
+        with mock.patch.object(services, "get_detector", return_value=FakeDetector()):
+            item = services.start_experiment("pipeline", "Конвейер", params, background=False)
+        # без номера открывается последний эксперимент
+        self.assertRedirects(self.client.get("/navigator/"), f"/navigator/{item.id}/")
+        response = self.client.get(f"/navigator/{item.id}/")
+        self.assertContains(response, "nav-data")
+        data = response.context["data"]
+        self.assertEqual(len(data["estimate"]), N_FRAMES)
+        self.assertEqual(len(data["status"]), N_FRAMES)
+        # GPS приходит раз в секунду, а на 2-й секунде он отключён сценарием
+        self.assertEqual(data["gps_frames"], [0, 10, 30])
+        frame = self.client.get(f"/navigator/{item.id}/frame/0/")
+        self.assertEqual(frame["Content-Type"], "image/jpeg")
+        self.assertEqual(self.client.get(f"/navigator/{item.id}/frame/{N_FRAMES}/").status_code, 404)   
 
     def make_video(self, frames=12):
         """короткое видео: серый фон с движущимся прямоугольником"""
