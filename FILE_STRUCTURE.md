@@ -1,7 +1,7 @@
 # Структура файлов
 
 ```
-main.py                              точка входа: веб-приложение и команды reference, vo, vo-compare, gps, vo-mask, run, optimize, speed, dataset
+main.py                              точка входа: веб-приложение и команды reference, vo, vo-compare, gps, vo-mask, run, optimize, speed, timing, dataset
 requirements.txt                     зависимости
 README.md
 .gitignore
