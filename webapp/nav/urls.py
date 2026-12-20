@@ -13,4 +13,7 @@ urlpatterns = [
     path("experiments/", views.experiments, name="experiments"),
     path("experiments/<int:experiment_id>/", views.experiment, name="experiment"),
     path("experiments/new/<str:kind>/", views.new_experiment, name="new_experiment"),
+    path("navigator/", views.navigator, name="navigator"),
+    path("navigator/<int:experiment_id>/", views.navigator, name="navigator_experiment"),
+    path("navigator/<int:experiment_id>/frame/<int:index>/", views.navigator_frame, name="navigator_frame"),
 ]
