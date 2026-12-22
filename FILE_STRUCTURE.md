@@ -36,8 +36,7 @@ webapp/nav/management/commands/create_db.py     создание базы дан
 webapp/nav/management/commands/prepare_demo.py  пользователи с ролями и модели из weights/
 webapp/nav/templates/nav/            шаблоны страниц (в том числе вход и «нет доступа»)
 webapp/nav/tests.py                  функциональные тесты веб-приложения и тесты ролей
-Dockerfile, start.sh, .dockerignore  размещение на хостинге Hugging Face Spaces
-start_site.bat                       запуск сайта двойным щелчком (Windows)
+Dockerfile, start.sh                 размещение на хостинге Hugging Face Spaces
 weights/                             веса моделей: model1.pt, model2.pt и описания model1.json, model2.json
 ```
 
