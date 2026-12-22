@@ -1,7 +1,7 @@
 {
   "name": "kitti_yolo11s_v2",
   "title": "Версия 2: дообучение версии 1, ещё 30 эпох",
-  "description": "Исходные веса — версия 1, AdamW, lr0 = 0.0002",
+  "description": "Исходные веса - версия 1, AdamW, lr0 = 0.0002",
   "dataset": "KITTI Object 2D",
   "epochs_done": 60,
   "imgsz": 960,
