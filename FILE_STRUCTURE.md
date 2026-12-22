@@ -39,6 +39,5 @@ webapp/nav/tests.py                  функциональные тесты в�
 Dockerfile, start.sh, .dockerignore  размещение на хостинге Hugging Face Spaces
 start_site.bat                       запуск сайта двойным щелчком (Windows)
 weights/                             веса моделей: model1.pt, model2.pt и описания model1.json, model2.json
-docs/                                архитектура, структура файлов, журнал экспериментов
 ```
 
