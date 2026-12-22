@@ -1,7 +1,7 @@
 #!/bin/sh
 # Запуск сайта на хостинге.
 cd webapp
-# секретный ключ: из настроек пространства, а если его нет — случайный при каждом запуске
+# секретный ключ: из настроек пространства, а если его нет - случайный при каждом запуске
 export DJANGO_SECRET_KEY="${DJANGO_SECRET_KEY:-$(python -c 'import secrets; print(secrets.token_urlsafe(50))')}"
 # база данных: если внешний сервер не задан (NAV_DB_HOST), запускается PostgreSQL в контейнере
 if [ -z "$NAV_DB_HOST" ]; then
