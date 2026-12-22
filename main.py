@@ -406,7 +406,7 @@ def make_parser():
     commands = parser.add_subparsers(dest="command", required=True)
 
     # у всех команд, кроме dataset, есть номер заезда
-        for name in ("reference", "vo", "vo-compare", "gps", "vo-mask", "run", "optimize", "speed", "timing"):
+    for name in ("reference", "vo", "vo-compare", "gps", "vo-mask", "run", "optimize", "speed", "timing"):
         command = commands.add_parser(name)
         command.add_argument("--drive", default="0016", help="номер заезда, например 0016")
         command.add_argument("--no-download", action="store_true", help="не скачивать данные")
@@ -420,7 +420,7 @@ def make_parser():
         if name == "run":
             command.add_argument("--scenario", default="outage_30", help="сценарий сбоя GPS")
             command.add_argument("--no-video", action="store_true", help="не записывать видео")
-         if name == "timing":
+        if name == "timing":
             command.add_argument("--device", default=None, help="cpu - замер на процессоре")
 
     web = commands.add_parser("web")
