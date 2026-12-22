@@ -115,7 +115,7 @@ class WebAppTests(TestCase):
         self.assertEqual(item.status, "done", item.log)
         self.assertEqual(item.result()["summary"]["frames"], N_FRAMES)
         self.assertContains(self.client.get(f"/experiments/{item.id}/"), "Скачать видео")
-      def test_navigator_shows_trip(self):
+    def test_navigator_shows_trip(self):
         """навигатор: страница поездки с траекториями на карте и кадры камеры"""
         self.assertContains(self.client.get("/navigator/"), "Пока нет готового эксперимента")
         self.add_model()
